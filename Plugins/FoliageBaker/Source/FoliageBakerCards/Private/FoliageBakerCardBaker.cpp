@@ -7,6 +7,7 @@
 #include "FoliageBakerMaterialResolver.h"
 #include "FoliageBakerMultiBillboardLayout.h"
 #include "FoliageBakerPlaneCover.h"
+#include "FoliageBakerPRTShadow.h"
 #include "FoliageBakerProjectedAtlasBake.h"
 #include "FoliageBakerProxyPreflight.h"
 #include "FoliageBakerProxyGeometry.h"
@@ -25,6 +26,8 @@ namespace
 {
 	namespace CardAtlas = UE::FoliageBaker::Cards::Atlas;
 	namespace CardGeometry = UE::FoliageBaker::Cards::Geometry;
+	namespace ProjectedAtlasBake = UE::FoliageBaker::ProjectedAtlasBake;
+	namespace PRTShadow = UE::FoliageBaker::PRTShadow;
 	namespace MultiBillboardLayout = UE::FoliageBaker::Cards::MultiBillboardLayout;
 
 	bool UsesDoublePlanesTwoViewsBillboard(
@@ -168,54 +171,6 @@ namespace
 		Policy.MaterialAlphaPolicyDetails =
 			TEXT("\n    card BaseColor/source-triangle-id/normal/Mix=per-tile source masked shader with shared GPU depth; all materials compete in one depth buffer; no CPU material-property fallback");
 		return Policy;
-	}
-
-	bool BakeCardAtlasOrthographic(
-		const UStaticMesh& SourceStaticMesh,
-		const FBoxSphereBounds& SourceLODBounds,
-		const FBoxSphereBounds& FixedFrameWPOBounds,
-		const TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>& Triangles,
-		const FFoliageBakerBakeMaterialOverrideSet& BakeMaterialOverrides,
-		const TArray<UE::FoliageBaker::PlaneCover::FPlaneProxyPlaneInfo>& PlaneInfos,
-		const UE::FoliageBaker::PlaneCover::FPlaneProxyMeshStats& ProxyStats,
-		const UE::FoliageBaker::PlaneCover::FPlaneProxySettings& Settings,
-		const FAtlasOutputSelection& OutputSelection,
-		const bool bConvertNormalsToCaptureFrame,
-		TArray<FColor>& OutPixels,
-		TArray<FColor>& OutNormalPixels,
-		TArray<FColor>& OutMixPixels,
-		FAtlasBakeStats& OutStats,
-		FString& OutError)
-	{
-		const UE::FoliageBaker::ProjectedAtlasBake::FInputs Inputs(
-			SourceStaticMesh,
-			SourceLODBounds,
-			FixedFrameWPOBounds,
-			Triangles,
-			BakeMaterialOverrides,
-			PlaneInfos,
-			ProxyStats,
-			Settings);
-		const UE::FoliageBaker::ProjectedAtlasBake::FPolicy Policy =
-			BuildCardAtlasPolicy(
-				OutputSelection,
-				bConvertNormalsToCaptureFrame);
-
-		UE::FoliageBaker::ProjectedAtlasBake::FResult Result;
-		if (!UE::FoliageBaker::ProjectedAtlasBake::Bake(
-				Inputs,
-				Policy,
-				Result,
-				OutError))
-		{
-			return false;
-		}
-
-		OutPixels = MoveTemp(Result.ColorAtlasPixels);
-		OutNormalPixels = MoveTemp(Result.NormalPixels);
-		OutMixPixels = MoveTemp(Result.MixPixels);
-		OutStats = MoveTemp(Result.Stats);
-		return true;
 	}
 
 	FFoliageBakerPlaneAtlasTextureAssetParams
@@ -380,6 +335,7 @@ namespace
 		TArray<FColor> AtlasPixels;
 		TArray<FColor> NormalAtlasPixels;
 		TArray<FColor> MixAtlasPixels;
+		TArray<FColor> PRTShadowPixels;
 		FAtlasBakeStats AtlasStats;
 	};
 
@@ -397,6 +353,7 @@ namespace
 		TStrongObjectPtr<UTexture2D> AtlasTexture;
 		TStrongObjectPtr<UTexture2D> NormalAtlasTexture;
 		TStrongObjectPtr<UTexture2D> MixAtlasTexture;
+		TStrongObjectPtr<UTexture2D> PRTShadowTexture;
 		TStrongObjectPtr<UMaterialInstanceConstant> Material;
 	};
 
@@ -445,6 +402,7 @@ namespace
 		TStrongObjectPtr<UTexture2D> AtlasTexture;
 		TStrongObjectPtr<UTexture2D> NormalAtlasTexture;
 		TStrongObjectPtr<UTexture2D> MixAtlasTexture;
+		TStrongObjectPtr<UTexture2D> PRTShadowTexture;
 		TStrongObjectPtr<UMaterialInstanceConstant> Material;
 	};
 
@@ -544,6 +502,15 @@ namespace
 				Settings.TextureOutputFolderName,
 				Settings.TextureNamePrefix,
 				Settings.MixTextureSuffix,
+				EFoliageBakerGeneratedAssetLocation::Texture});
+		}
+		if (Settings.bBakePRTShadowTex)
+		{
+			Result.GeneratedAssets.Add({
+				TEXT("PRTShadowTex"),
+				Settings.TextureOutputFolderName,
+				Settings.TextureNamePrefix,
+				Settings.PRTShadowTextureSuffix,
 				EFoliageBakerGeneratedAssetLocation::Texture});
 		}
 		Result.GeneratedAssets.Add({
@@ -939,23 +906,14 @@ namespace
 		FString& OutError)
 	{
 		OutData.OutputSelection = BuildAtlasOutputSelection(EditorSettings);
-		if (!OutData.OutputSelection.HasAnyOutput())
+		if (!OutData.OutputSelection.HasAnyOutput() && !EditorSettings.bBakePRTShadowTex)
 		{
-			OutError = TEXT("No atlas outputs selected. Enable BaseColor/AlphaMask, Normal/Mask/Depth, or Mix.");
+			OutError = TEXT("No atlas outputs selected. Enable BaseColor/AlphaMask, Normal/Mask/Depth, Mix, or PRTShadowTex.");
 			return false;
 		}
-		auto BakeFeatureAtlas = [
-			&CoverData,
-			&EditorSettings,
-			&MeshData,
-			&OutError,
-			&StaticMesh](const FAtlasOutputSelection& OutputSelection,
-			TArray<FColor>& AtlasPixels,
-			TArray<FColor>& NormalPixels,
-			TArray<FColor>& MixPixels,
-			FAtlasBakeStats& AtlasStats) -> bool
+		const auto MakeAtlasInputs = [&StaticMesh, &CoverData, &MeshData]()
 		{
-			return BakeCardAtlasOrthographic(
+			return ProjectedAtlasBake::FInputs(
 				StaticMesh,
 				CoverData.SourceLODBounds,
 				CoverData.FixedFrameWPOBounds,
@@ -963,14 +921,7 @@ namespace
 				CoverData.BakeMaterialOverrides,
 				MeshData.PlaneInfos,
 				MeshData.Stats,
-				CoverData.Settings,
-				OutputSelection,
-				UsesTwoViewBillboard(EditorSettings),
-				AtlasPixels,
-				NormalPixels,
-				MixPixels,
-				AtlasStats,
-				OutError);
+				CoverData.Settings);
 		};
 
 		int32 AlphaAwareCroppedPlaneCount = 0;
@@ -988,15 +939,7 @@ namespace
 			if (CoverData.Settings.TextureResolutionMode
 				== EFoliageBakerTextureResolutionMode::AutoWorldTexelSize)
 			{
-				const UE::FoliageBaker::ProjectedAtlasBake::FInputs CropInputs(
-					StaticMesh,
-					CoverData.SourceLODBounds,
-					CoverData.FixedFrameWPOBounds,
-					CoverData.Triangles,
-					CoverData.BakeMaterialOverrides,
-					MeshData.PlaneInfos,
-					MeshData.Stats,
-					CoverData.Settings);
+				const ProjectedAtlasBake::FInputs CropInputs = MakeAtlasInputs();
 				const UE::FoliageBaker::ProjectedAtlasBake::FPolicy CropPolicy =
 					BuildCardAtlasPolicy(
 						CropOutputSelection,
@@ -1030,24 +973,20 @@ namespace
 			}
 			else
 			{
-				TArray<FColor> CropAtlasPixels;
-				TArray<FColor> CropNormalPixels;
-				TArray<FColor> CropMixPixels;
-				FAtlasBakeStats CropStats;
-				if (!BakeFeatureAtlas(
-						CropOutputSelection,
-						CropAtlasPixels,
-						CropNormalPixels,
-						CropMixPixels,
-						CropStats))
+				ProjectedAtlasBake::FResult CropResult;
+				if (!ProjectedAtlasBake::Bake(
+						MakeAtlasInputs(),
+						BuildCardAtlasPolicy(CropOutputSelection, UsesTwoViewBillboard(EditorSettings)),
+						CropResult,
+						OutError))
 				{
 					return false;
 				}
 				AlphaAwareCroppedPlaneCount =
 					UE::FoliageBaker::Atlas::BuildAlphaAwareTileCrops(
-						CropAtlasPixels,
-						CropStats.Width,
-						CropStats.Height,
+						CropResult.ColorAtlasPixels,
+						CropResult.Stats.Width,
+						CropResult.Stats.Height,
 						MeshData.PlaneInfos,
 						EffectiveAlphaCropGuardPixels,
 						AlphaCropThreshold,
@@ -1081,15 +1020,32 @@ namespace
 			}
 		}
 
-		if (!BakeFeatureAtlas(
-			OutData.OutputSelection,
-			OutData.AtlasPixels,
-			OutData.NormalAtlasPixels,
-			OutData.MixAtlasPixels,
-			OutData.AtlasStats))
+		ProjectedAtlasBake::FPolicy AtlasPolicy = BuildCardAtlasPolicy(
+			OutData.OutputSelection, UsesTwoViewBillboard(EditorSettings));
+		PRTShadow::FBaker ShadowBaker;
+		if (EditorSettings.bBakePRTShadowTex)
+		{
+			if (!ShadowBaker.CaptureShadowMaps(
+					StaticMesh, CoverData.SourceLODBounds, CoverData.FixedFrameWPOBounds,
+					CoverData.Triangles, CoverData.FixedFrameWPOTriangles, CoverData.BakeMaterialOverrides,
+					OutError))
+			{
+				return false;
+			}
+			AtlasPolicy.PRTShadow.Emplace(ProjectedAtlasBake::FPRTShadowOutput{
+				ShadowBaker, EditorSettings.Mode == EFoliageBakerCardMode::Billboard});
+		}
+
+		ProjectedAtlasBake::FResult AtlasResult;
+		if (!ProjectedAtlasBake::Bake(MakeAtlasInputs(), AtlasPolicy, AtlasResult, OutError))
 		{
 			return false;
 		}
+		OutData.AtlasPixels = MoveTemp(AtlasResult.ColorAtlasPixels);
+		OutData.NormalAtlasPixels = MoveTemp(AtlasResult.NormalPixels);
+		OutData.MixAtlasPixels = MoveTemp(AtlasResult.MixPixels);
+		OutData.PRTShadowPixels = MoveTemp(AtlasResult.PRTShadowPixels);
+		OutData.AtlasStats = MoveTemp(AtlasResult.Stats);
 		OutData.AtlasStats.AlphaAwareCroppedPlanes = AlphaAwareCroppedPlaneCount;
 		OutData.AtlasStats.AlphaAwareTileCropGuardPixels = CoverData.Settings.bEnableAlphaAwareTileCrop
 			? EffectiveAlphaCropGuardPixels
@@ -1099,6 +1055,7 @@ namespace
 				OutData.AtlasPixels,
 				OutData.NormalAtlasPixels,
 				OutData.MixAtlasPixels,
+				OutData.PRTShadowPixels,
 				OutData.AtlasStats,
 				EditorSettings.bTrimUnusedAtlasSpace
 					? CardAtlas::EOuterCropMode::TightBlockAligned
@@ -1265,7 +1222,33 @@ namespace
 			}
 		}
 
+		if (EditorSettings.bBakePRTShadowTex)
+		{
+			const FIntPoint SourceSize(AtlasData.AtlasStats.Width, AtlasData.AtlasStats.Height);
+			const FIntPoint TextureSize = PRTShadow::GetCardAtlasSize(SourceSize, MeshData.PlaneInfos);
+			FFoliageBakerTextureAssetParams TextureParams;
+			TextureParams.OutputFolderName = EditorSettings.TextureOutputFolderName;
+			TextureParams.OutputPackagePathOverride = OutputFolders.TexturePackagePath;
+			TextureParams.AssetNamePrefix = EditorSettings.TextureNamePrefix;
+			TextureParams.AssetNameSuffix = EditorSettings.PRTShadowTextureSuffix;
+			TextureParams.ExistingAssetPolicy = AssetDecision.ExistingAssetPolicy;
+			TextureParams.AssetNameVersion = AssetDecision.AssetNameVersion;
+			TextureParams.Width = TextureSize.X;
+			TextureParams.Height = TextureSize.Y;
+			OutAssets.PRTShadowTexture = PRTShadow::CreateAtlasTextureAsset(
+				StaticMesh, AssetTransaction, MoveTemp(TextureParams), AtlasData.PRTShadowPixels,
+				SourceSize, MeshData.PlaneInfos, OutError);
+			if (!OutAssets.PRTShadowTexture)
+			{
+				return false;
+			}
+		}
+
 		FFoliageBakerMaterialInstanceAssetParams MaterialParams;
+		if (!UsesMultiBillboard(EditorSettings))
+		{
+			MaterialParams.PRTShadowTexture.Emplace(OutAssets.PRTShadowTexture);
+		}
 		MaterialParams.OutputFolderName = EditorSettings.MaterialOutputFolderName;
 		MaterialParams.OutputPackagePathOverride = OutputFolders.MaterialPackagePath;
 		MaterialParams.AssetNamePrefix = EditorSettings.MaterialInstanceNamePrefix;
@@ -1375,6 +1358,7 @@ namespace
 		OutResult.AtlasTexture = MaterialAssets.AtlasTexture;
 		OutResult.NormalAtlasTexture = MaterialAssets.NormalAtlasTexture;
 		OutResult.MixAtlasTexture = MaterialAssets.MixAtlasTexture;
+		OutResult.PRTShadowTexture = MaterialAssets.PRTShadowTexture;
 		OutResult.Material = MaterialAssets.Material;
 		return true;
 	}
@@ -1806,6 +1790,10 @@ namespace
 		{
 			OutCreatedAssets.Add(BuildResult.MixAtlasTexture);
 		}
+		if (BuildResult.PRTShadowTexture)
+		{
+			OutCreatedAssets.Add(BuildResult.PRTShadowTexture);
+		}
 		if (BuildResult.Material)
 		{
 			OutCreatedAssets.Add(BuildResult.Material);
@@ -1827,7 +1815,8 @@ namespace
 		};
 		if (!Request.bBakeBaseColorAlphaMask
 			&& !Request.bBakeNormalMaskDepth
-			&& !Request.bBakeMix)
+			&& !Request.bBakeMix
+			&& !Request.bBakePRTShadowTex)
 		{
 			return Fail(TEXT("no texture output is enabled."));
 		}
@@ -1936,6 +1925,7 @@ namespace
 		Result.BaseColorAlphaMaskTextureSuffix = FeatureSuffix + Request.BaseColorAlphaMaskTextureSuffix;
 		Result.NormalMaskDepthTextureSuffix = FeatureSuffix + Request.NormalMaskDepthTextureSuffix;
 		Result.MixTextureSuffix = FeatureSuffix + Request.MixTextureSuffix;
+		Result.PRTShadowTextureSuffix = FeatureSuffix + PRTShadow::TextureSuffix;
 		Result.MaterialInstanceNameSuffix = FeatureSuffix + Request.MaterialInstanceNameSuffix;
 		return Result;
 	}

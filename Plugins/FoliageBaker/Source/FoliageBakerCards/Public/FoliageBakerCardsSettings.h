@@ -133,6 +133,9 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Feature|Texture|Outputs", meta = (DisplayName = "Bake Occlusion / Roughness / Metallic / Emission", ToolTip = "RGBA stores Occlusion, Roughness, Metallic, and Emission. The destination material texture parameter is configured in Material."))
 	bool bBakeMix = false;
 
+	UPROPERTY(config, EditAnywhere, Category = "Feature|Texture|Outputs", meta = (DisplayName = "Bake PRTShadowTex", EditCondition = "Mode != EFoliageBakerCardMode::MultiBillboard", EditConditionHides, ToolTip = "Bakes twelve upper-hemisphere light directions into a linear PRTShadowTex atlas. The generated material instance uses the atlas for directional self-shadowing."))
+	bool bBakePRTShadowTex = false;
+
 	UPROPERTY(config, EditAnywhere, Category = "Asset")
 	FString TextureOutputFolderName = TEXT("Textures");
 

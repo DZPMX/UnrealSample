@@ -8,6 +8,7 @@
 #include "Engine/Texture.h"
 #include "Engine/Texture2D.h"
 #include "FoliageBakerAtlasTools.h"
+#include "FoliageBakerPRTShadow.h"
 #include "ImageCore.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -124,6 +125,11 @@ namespace
 		AddOwnedParameterName(Result.Texture, Params.ColorAtlasTextureParameterName);
 		AddOwnedParameterName(Result.Texture, Params.NormalAtlasTextureParameterName);
 		AddOwnedParameterName(Result.Texture, Params.MixTextureParameterName);
+		if (Params.PRTShadowTexture.IsSet())
+		{
+			AddOwnedParameterName(Result.Texture, FName(UE::FoliageBaker::PRTShadow::TextureParameterName));
+			AddOwnedParameterName(Result.StaticSwitch, FName(UE::FoliageBaker::PRTShadow::EnableParameterName));
+		}
 		for (const UE::FoliageBaker::MaterialResolver::FMaterialScalarParameterValue& Parameter :
 			Params.ScalarParameterValues)
 		{
@@ -2451,10 +2457,25 @@ TStrongObjectPtr<UMaterialInstanceConstant>
 	RemoveOwnedMaterialParameterOverrides(
 		*MaterialInstance,
 		ParameterNamesToReplace);
+	TArray<FFoliageBakerMaterialInstanceAssetParams::FStaticSwitchParameterValue> StaticSwitchValues =
+		Params.StaticSwitchParameterValues;
+	if (Params.PRTShadowTexture.IsSet())
+	{
+		const FName EnableName(UE::FoliageBaker::PRTShadow::EnableParameterName);
+		const bool bHasBakedTexture = Params.PRTShadowTexture.GetValue().IsValid();
+		bool bParentEnabled = false;
+		FGuid ParentExpressionGuid;
+		TemplateMaterialInstance.GetStaticSwitchParameterValue(
+			FMaterialParameterInfo(EnableName), bParentEnabled, ParentExpressionGuid);
+		if (bHasBakedTexture || bParentEnabled)
+		{
+			StaticSwitchValues.Add({EnableName, bHasBakedTexture});
+		}
+	}
 	ReplaceOwnedStaticSwitchParameterOverrides(
 		*MaterialInstance,
 		ParameterNamesToReplace.StaticSwitch,
-		Params.StaticSwitchParameterValues);
+		StaticSwitchValues);
 	if (Params.TwoSidedOverride.IsSet())
 	{
 		FMaterialInstanceBasePropertyOverrides Overrides = MaterialInstance->BasePropertyOverrides;
@@ -2481,6 +2502,12 @@ TStrongObjectPtr<UMaterialInstanceConstant>
 		MaterialInstance->SetTextureParameterValueEditorOnly(
 			FMaterialParameterInfo(Params.MixTextureParameterName),
 			MixTexture.Get());
+	}
+	if (Params.PRTShadowTexture.IsSet() && Params.PRTShadowTexture.GetValue())
+	{
+		MaterialInstance->SetTextureParameterValueEditorOnly(
+			FMaterialParameterInfo(FName(UE::FoliageBaker::PRTShadow::TextureParameterName)),
+			Params.PRTShadowTexture.GetValue().Get());
 	}
 	for (const UE::FoliageBaker::MaterialResolver::FMaterialScalarParameterValue& ScalarParameter
 		: Params.ScalarParameterValues)

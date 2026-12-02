@@ -38,6 +38,7 @@ struct FFoliageBakerCardBakeRequest
 	bool bBakeBaseColorAlphaMask = true;
 	bool bBakeNormalMaskDepth = true;
 	bool bBakeMix = false;
+	bool bBakePRTShadowTex = false;
 	bool bOverrideBakeStaticSwitch = false;
 	TArray<FFoliageBakerBakeStaticSwitchOverride> BakeStaticSwitchOverrides = {
 		FFoliageBakerBakeStaticSwitchOverride()
@@ -59,6 +60,7 @@ struct FFoliageBakerCardBakeRequest
 	FString BaseColorAlphaMaskTextureSuffix = TEXT("_DA");
 	FString NormalMaskDepthTextureSuffix = TEXT("_NR");
 	FString MixTextureSuffix = TEXT("_M");
+	FString PRTShadowTextureSuffix;
 	FString MaterialInstanceNamePrefix = TEXT("MI_");
 	FString MaterialInstanceNameSuffix;
 };

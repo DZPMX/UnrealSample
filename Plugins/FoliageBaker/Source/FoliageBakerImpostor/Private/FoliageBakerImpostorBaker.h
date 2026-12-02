@@ -18,6 +18,7 @@ struct FFoliageBakerImpostorBakeResult
 	TStrongObjectPtr<UTexture2D> BaseColorAlphaMaskTexture;
 	TStrongObjectPtr<UTexture2D> NormalMaskDepthTexture;
 	TStrongObjectPtr<UTexture2D> MixTexture;
+	TStrongObjectPtr<UTexture2D> PRTShadowTexture;
 	TStrongObjectPtr<UMaterialInstanceConstant> MaterialInstance;
 	TArray<TStrongObjectPtr<UObject>> CreatedAssets;
 	FString Report;

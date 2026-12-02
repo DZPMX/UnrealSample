@@ -2,6 +2,7 @@
 
 #include "FoliageBakerAtlasTools.h"
 #include "FoliageBakerMaskedMaterialBaker.h"
+#include "FoliageBakerPRTShadow.h"
 #include "FoliageBakerProjectedMaterialBake.h"
 #include "Engine/StaticMesh.h"
 #include "MaterialBakingStructures.h"
@@ -342,14 +343,23 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 			FAtlasBakeContext& Context,
 			const PlaneCover::FPlaneProxyPlaneInfo& PlaneInfo,
 			const FIntPoint& TilePixelMin,
-			const FIntPoint& TileSize,
-			const FVector& CaptureRayDirection,
+			const FFoliageBakerDepthCorrectTileRequest& Capture,
 			const bool bBackSide,
 			const FFoliageBakerDepthCorrectTileResult& TileResult)
 		{
 			const FPolicy& Policy = Context.Policy;
 			const TArray<PlaneCover::FSourceTriangle>& Triangles =
 				Context.Inputs.Triangles;
+			const FIntPoint TileSize = Capture.TextureSize;
+			PRTShadow::FCoefficientFrame PRTFrame;
+			if (Policy.PRTShadow.IsSet() && Policy.PRTShadow->bEncodeInCaptureFrame)
+			{
+				PRTFrame = {
+					PlaneInfo.Normal.GetSafeNormal(),
+					PlaneInfo.AxisU.GetSafeNormal(),
+					PlaneInfo.AxisV.GetSafeNormal()
+				};
+			}
 			for (int32 LocalY = 0; LocalY < TileSize.Y; ++LocalY)
 			{
 				const int32 AtlasY = TilePixelMin.Y + LocalY;
@@ -415,7 +425,7 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 						{
 							Normal = ConvertEncodedObjectSpaceNormalToCaptureFrame(
 								Normal,
-								CaptureRayDirection);
+								Capture.CaptureRayDirection);
 						}
 						Context.OutResult.NormalPixels[AtlasPixelIndex] =
 							Atlas::EncodeOctahedralNormal(
@@ -428,6 +438,13 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 					{
 						Context.OutResult.MixPixels[AtlasPixelIndex] =
 							TileResult.PackedMix[TilePixelIndex];
+					}
+					if (Policy.PRTShadow.IsSet())
+					{
+						const FVector SourcePosition = PRTShadow::ReconstructReceiverPosition(
+							Capture, PlaneInfo, LocalX, LocalY, TileResult.SourceTriangleIdAndDepth[TilePixelIndex].A);
+						Context.OutResult.PRTShadowPixels[AtlasPixelIndex] =
+							Policy.PRTShadow->Baker.FitTexel(SourcePosition, PRTFrame);
 					}
 					++Context.Stats.PaintedPixels;
 				}
@@ -490,8 +507,7 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 					Context,
 					PlaneInfo,
 					TilePixelMin,
-					TileSize,
-					CaptureRayDirection,
+					TileInputs.TileRequest,
 					bBackSide,
 					TileResult);
 		}
@@ -545,6 +561,10 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		if (Policy.OutputSelection.bMix)
 		{
 			OutResult.MixPixels.Init(FColor(255, 128, 0, 0), AtlasPixelCount);
+		}
+		if (Policy.PRTShadow.IsSet())
+		{
+			OutResult.PRTShadowPixels.Init(PRTShadow::UnoccludedCoefficients, AtlasPixelCount);
 		}
 
 		int64 PackedPaddedTilePixels = 0;
@@ -665,6 +685,11 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 				PlaneInfos,
 				AtlasCoverage,
 				true);
+		}
+		if (Policy.PRTShadow.IsSet())
+		{
+			Atlas::FillTransparentRGBInsideTiles(
+				OutResult.PRTShadowPixels, Stats.Width, Stats.Height, PlaneInfos, AtlasCoverage, true);
 		}
 		return true;
 	}

@@ -1,5 +1,6 @@
 #include "FoliageBakerCardAtlas.h"
 
+#include "FoliageBakerPRTShadow.h"
 #include "StaticMeshAttributes.h"
 
 namespace UE::FoliageBaker::Cards::Atlas
@@ -125,6 +126,7 @@ namespace UE::FoliageBaker::Cards::Atlas
 		TArray<FColor>& ColorAtlasPixels,
 		TArray<FColor>& NormalPixels,
 		TArray<FColor>& MixPixels,
+		TArray<FColor>& PRTShadowPixels,
 		ProjectedAtlasBake::FStats& InOutStats,
 		const EOuterCropMode CropMode,
 		FString& OutError)
@@ -282,6 +284,7 @@ namespace UE::FoliageBaker::Cards::Atlas
 		TArray<FColor> CroppedColorAtlasPixels;
 		TArray<FColor> CroppedNormalPixels;
 		TArray<FColor> CroppedMixPixels;
+		TArray<FColor> CroppedPRTShadowPixels;
 		if (!BuildCroppedPixels(
 				ColorAtlasPixels,
 				FColor::Transparent,
@@ -293,7 +296,11 @@ namespace UE::FoliageBaker::Cards::Atlas
 			|| !BuildCroppedPixels(
 				MixPixels,
 				FColor(255, 128, 0, 0),
-				CroppedMixPixels))
+				CroppedMixPixels)
+			|| !BuildCroppedPixels(
+				PRTShadowPixels,
+				PRTShadow::UnoccludedCoefficients,
+				CroppedPRTShadowPixels))
 		{
 			OutError = TEXT("Atlas pixel count did not match the atlas dimensions during outer-space cropping.");
 			return false;
@@ -358,6 +365,7 @@ namespace UE::FoliageBaker::Cards::Atlas
 		ColorAtlasPixels = MoveTemp(CroppedColorAtlasPixels);
 		NormalPixels = MoveTemp(CroppedNormalPixels);
 		MixPixels = MoveTemp(CroppedMixPixels);
+		PRTShadowPixels = MoveTemp(CroppedPRTShadowPixels);
 		InOutStats.Width = NewWidth;
 		InOutStats.Height = NewHeight;
 

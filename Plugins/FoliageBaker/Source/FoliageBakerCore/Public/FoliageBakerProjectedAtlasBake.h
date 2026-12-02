@@ -7,6 +7,11 @@
 
 class UStaticMesh;
 
+namespace UE::FoliageBaker::PRTShadow
+{
+	class FBaker;
+}
+
 namespace UE::FoliageBaker::ProjectedAtlasBake
 {
 	enum class EInvalidMaterialPolicy : uint8
@@ -65,12 +70,19 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		const PlaneCover::FPlaneProxySettings& Settings;
 	};
 
+	struct FPRTShadowOutput
+	{
+		const PRTShadow::FBaker& Baker;
+		bool bEncodeInCaptureFrame = false;
+	};
+
 	struct FOLIAGEBAKERCORE_API FPolicy
 	{
 		MaterialResolver::FMaterialOutputSelection OutputSelection;
 		EInvalidMaterialPolicy InvalidMaterialPolicy = EInvalidMaterialPolicy::Fail;
 		bool bConvertNormalsToCaptureFrame = false;
 		bool bIncludeCrackReductionForTrunkCards = true;
+		TOptional<FPRTShadowOutput> PRTShadow;
 		FString DiagnosticName = TEXT("Projected atlas");
 		FString MaterialAlphaPolicyDetails;
 	};
@@ -83,6 +95,7 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		// A: shared WPO-bounds depth, near 1 / far 0; uncovered pixels store 128.
 		TArray<FColor> NormalPixels;
 		TArray<FColor> MixPixels;
+		TArray<FColor> PRTShadowPixels;
 		FStats Stats;
 	};
 

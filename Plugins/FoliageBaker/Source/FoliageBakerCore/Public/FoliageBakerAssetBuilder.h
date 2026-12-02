@@ -157,6 +157,8 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerMaterialInstanceAssetParams
 	FName ColorAtlasTextureParameterName = NAME_None;
 	FName NormalAtlasTextureParameterName = NAME_None;
 	FName MixTextureParameterName = NAME_None;
+	// A set but empty value disables PRT shadowing on the generated instance.
+	TOptional<TStrongObjectPtr<UTexture2D>> PRTShadowTexture;
 	TArray<UE::FoliageBaker::MaterialResolver::FMaterialScalarParameterValue> ScalarParameterValues;
 	TArray<FVectorParameterValue> VectorParameterValues;
 	TArray<FStaticSwitchParameterValue> StaticSwitchParameterValues;

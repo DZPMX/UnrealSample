@@ -74,6 +74,7 @@ namespace
 		Request.bBakeBaseColorAlphaMask = Settings.bBakeBaseColorAlphaMask;
 		Request.bBakeNormalMaskDepth = Settings.bBakeNormalMaskDepth;
 		Request.bBakeMix = Settings.bBakeMix;
+		Request.bBakePRTShadowTex = !IsMultiBillboardMode(Settings.Mode) && Settings.bBakePRTShadowTex;
 		Request.bOverrideBakeStaticSwitch =
 			Settings.bOverrideBakeStaticSwitch;
 		Request.BakeStaticSwitchOverrides =
@@ -234,7 +235,8 @@ bool FFoliageBakerCardsModule::CanBake(const EFoliageBakerCardMode Mode) const
 			&& bHasLeafKeyword,
 		Settings->bBakeBaseColorAlphaMask
 			|| Settings->bBakeNormalMaskDepth
-			|| Settings->bBakeMix,
+			|| Settings->bBakeMix
+			|| (!IsMultiBillboardMode(Mode) && Settings->bBakePRTShadowTex),
 		Settings->SourceStaticMeshes);
 }
 

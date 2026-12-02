@@ -69,7 +69,8 @@ bool FFoliageBakerImpostorModule::CanBake() const
 			ToolSettings->MaterialInstanceTemplate.ToSoftObjectPath()),
 		ToolSettings->bBakeBaseColorAlphaMask
 			|| ToolSettings->bBakeNormalMaskDepth
-			|| ToolSettings->bBakeMix,
+			|| ToolSettings->bBakeMix
+			|| ToolSettings->bBakePRTShadowTex,
 		ToolSettings->SourceStaticMeshes);
 }
 

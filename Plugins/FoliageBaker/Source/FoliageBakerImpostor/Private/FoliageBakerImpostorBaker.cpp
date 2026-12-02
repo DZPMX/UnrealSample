@@ -6,6 +6,7 @@
 #include "FoliageBakerMaskedMaterialBaker.h"
 #include "FoliageBakerMaterialResolver.h"
 #include "FoliageBakerPlaneCover.h"
+#include "FoliageBakerPRTShadow.h"
 #include "FoliageBakerProjectedMaterialBake.h"
 #include "FoliageBakerProxyPreflight.h"
 #include "FoliageBakerSourceMesh.h"
@@ -26,7 +27,10 @@ DEFINE_LOG_CATEGORY_STATIC(LogFoliageBakerImpostor, Log, All);
 namespace
 {
 	using FSourceTriangle = UE::FoliageBaker::PlaneCover::FSourceTriangle;
+	namespace PRTShadow = UE::FoliageBaker::PRTShadow;
+
 	constexpr int32 ImpostorProjectionGuardPixels = 2;
+	const FString PRTShadowTextureSuffix = FString(TEXT("_Impostor")) + PRTShadow::TextureSuffix;
 
 	struct FImpostorCaptureView
 	{
@@ -67,6 +71,7 @@ namespace
 		TArray<FColor> BaseColorPixels;
 		TArray<FColor> NormalMaskDepthPixels;
 		TArray<FColor> MixPixels;
+		TArray<FColor> PRTShadowPixels;
 		TArray<float> CoverageValues;
 		FFoliageBakerWorldPositionOffsetStats WorldPositionOffsetStats;
 		FImpostorBakeStats Stats;
@@ -314,6 +319,20 @@ namespace
 			return false;
 		}
 
+		PRTShadow::FBaker ShadowBaker;
+		const PRTShadow::FCoefficientFrame SourceLocalFrame;
+		if (Settings.bBakePRTShadowTex)
+		{
+			if (!ShadowBaker.CaptureShadowMaps(
+					SourceStaticMesh, InOutData.PrimitiveBounds, InOutData.SourceBounds,
+					InOutData.BakeTriangles, InOutData.Triangles, InOutData.BakeMaterialOverrides,
+					OutError))
+			{
+				return false;
+			}
+			InOutData.PRTShadowPixels.Init(PRTShadow::UnoccludedCoefficients, PixelCount);
+		}
+
 		const TArray<FStaticMaterial>& SourceMaterials = SourceStaticMesh.GetStaticMaterials();
 		const double SharedCaptureHalfExtent = FMath::Max(InOutData.SharedCaptureHalfExtent, UE_DOUBLE_SMALL_NUMBER);
 		const FVector SharedCenter = InOutData.SourceBounds.Origin;
@@ -548,6 +567,11 @@ namespace
 					}
 					CoverageMask[AtlasIndex] = true;
 					InOutData.CoverageValues[AtlasIndex] = 1.0f;
+					if (Settings.bBakePRTShadowTex)
+					{
+						InOutData.PRTShadowPixels[AtlasIndex] =
+							ShadowBaker.FitTexel(SourcePoint, SourceLocalFrame);
+					}
 
 					if (Settings.bBakeNormalMaskDepth)
 					{
@@ -614,6 +638,16 @@ namespace
 		{
 			UE::FoliageBaker::Atlas::FillTransparentRGBInsideTiles(
 				InOutData.MixPixels,
+				InOutData.Stats.AtlasWidth,
+				InOutData.Stats.AtlasHeight,
+				InOutData.TileInfos,
+				CoverageMask,
+				true);
+		}
+		if (Settings.bBakePRTShadowTex)
+		{
+			UE::FoliageBaker::Atlas::FillTransparentRGBInsideTiles(
+				InOutData.PRTShadowPixels,
 				InOutData.Stats.AtlasWidth,
 				InOutData.Stats.AtlasHeight,
 				InOutData.TileInfos,
@@ -1051,6 +1085,15 @@ namespace
 				Settings.MixTextureSuffix,
 				EFoliageBakerGeneratedAssetLocation::Texture});
 		}
+		if (Settings.bBakePRTShadowTex)
+		{
+			Result.GeneratedAssets.Add({
+				TEXT("PRTShadowTex"),
+				Settings.TextureOutputFolderName,
+				Settings.TextureNamePrefix,
+				PRTShadowTextureSuffix,
+				EFoliageBakerGeneratedAssetLocation::Texture});
+		}
 		Result.GeneratedAssets.Add({
 			TEXT("Material Instance"),
 			Settings.MaterialOutputFolderName,
@@ -1160,7 +1203,8 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 {
 	FFoliageBakerImpostorBakeResult Result;
 	FString Error;
-	if (!Settings.bBakeBaseColorAlphaMask && !Settings.bBakeNormalMaskDepth && !Settings.bBakeMix)
+	if (!Settings.bBakeBaseColorAlphaMask && !Settings.bBakeNormalMaskDepth
+		&& !Settings.bBakeMix && !Settings.bBakePRTShadowTex)
 	{
 		Result.Report = FString::Printf(TEXT("%s\n  failed: no Impostor texture output is enabled."), *SourceStaticMesh.GetName());
 		return Result;
@@ -1357,7 +1401,34 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		}
 	}
 
+	if (Settings.bBakePRTShadowTex)
+	{
+		const FIntPoint SourceSize(BakeData.Stats.AtlasWidth, BakeData.Stats.AtlasHeight);
+		const int32 GridSize = SourceSize.X / BakeData.Stats.TileResolution;
+		// Round the per-frame size down to a BC7 block so every frame keeps its normalized UVs.
+		constexpr int32 BC7BlockSize = 4;
+		const int32 FrameSize = AlignDown(PRTShadow::AtlasMaxDimension / GridSize, BC7BlockSize);
+		FFoliageBakerTextureAssetParams TextureParams;
+		TextureParams.OutputFolderName = Settings.TextureOutputFolderName;
+		TextureParams.OutputPackagePathOverride = PreflightResult.OutputFolders.TexturePackagePath;
+		TextureParams.AssetNamePrefix = Settings.TextureNamePrefix;
+		TextureParams.AssetNameSuffix = PRTShadowTextureSuffix;
+		TextureParams.ExistingAssetPolicy = PreflightResult.ExistingAssetDecision.ExistingAssetPolicy;
+		TextureParams.AssetNameVersion = PreflightResult.ExistingAssetDecision.AssetNameVersion;
+		TextureParams.Width = FrameSize * GridSize;
+		TextureParams.Height = TextureParams.Width;
+		Result.PRTShadowTexture = PRTShadow::CreateAtlasTextureAsset(
+			SourceStaticMesh, Transaction, MoveTemp(TextureParams), BakeData.PRTShadowPixels,
+			SourceSize, BakeData.TileInfos, Error);
+		if (!Result.PRTShadowTexture)
+		{
+			Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
+			return Result;
+		}
+	}
+
 	FFoliageBakerMaterialInstanceAssetParams MaterialParams;
+	MaterialParams.PRTShadowTexture.Emplace(Result.PRTShadowTexture);
 	MaterialParams.OutputFolderName = Settings.MaterialOutputFolderName;
 	MaterialParams.OutputPackagePathOverride =
 		PreflightResult.OutputFolders.MaterialPackagePath;
@@ -1517,6 +1588,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 	AppendCreatedAsset(Result.BaseColorAlphaMaskTexture, Result.CreatedAssets);
 	AppendCreatedAsset(Result.NormalMaskDepthTexture, Result.CreatedAssets);
 	AppendCreatedAsset(Result.MixTexture, Result.CreatedAssets);
+	AppendCreatedAsset(Result.PRTShadowTexture, Result.CreatedAssets);
 	AppendCreatedAsset(Result.MaterialInstance, Result.CreatedAssets);
 	const int32 AtlasPixelCount = BakeData.Stats.AtlasWidth * BakeData.Stats.AtlasHeight;
 	const double PaintedPixelPercent = AtlasPixelCount > 0
@@ -1588,6 +1660,10 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		BakeData.Stats.MaskedTriangleReferences,
 		BakeData.Stats.DepthCorrectTileCount,
 		*Result.MaterialInstance->GetPathName());
+	if (Result.PRTShadowTexture)
+	{
+		Result.Report += FString::Printf(TEXT("\n  PRTShadowTex: %s"), *Result.PRTShadowTexture->GetPathName());
+	}
 	UE_LOG(LogFoliageBakerImpostor, Display, TEXT("\n%s"), *Result.Report);
 	return Result;
 }

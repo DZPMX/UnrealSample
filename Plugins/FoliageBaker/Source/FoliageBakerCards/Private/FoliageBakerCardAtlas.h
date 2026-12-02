@@ -24,6 +24,7 @@ namespace UE::FoliageBaker::Cards::Atlas
 		TArray<FColor>& ColorAtlasPixels,
 		TArray<FColor>& NormalPixels,
 		TArray<FColor>& MixPixels,
+		TArray<FColor>& PRTShadowPixels,
 		ProjectedAtlasBake::FStats& InOutStats,
 		EOuterCropMode CropMode,
 		FString& OutError);

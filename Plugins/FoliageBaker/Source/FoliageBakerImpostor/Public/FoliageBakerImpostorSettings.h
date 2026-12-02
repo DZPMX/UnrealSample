@@ -61,6 +61,9 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Feature|Texture|Outputs", meta = (DisplayName = "Bake Occlusion / Roughness / Metallic / Emission", ToolTip = "RGBA stores Occlusion, Roughness, Metallic, and Emission."))
 	bool bBakeMix = false;
 
+	UPROPERTY(config, EditAnywhere, Category = "Feature|Texture|Outputs", meta = (DisplayName = "Bake PRTShadowTex", ToolTip = "Bakes twelve upper-hemisphere light directions in source local space. The generated material instance samples PRTShadowTex using the same frame UVs and weights as Base Color."))
+	bool bBakePRTShadowTex = false;
+
 	UPROPERTY(config, EditAnywhere, Category = "Asset")
 	FString TextureOutputFolderName = TEXT("Textures");
 
