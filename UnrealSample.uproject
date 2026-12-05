@@ -42,7 +42,9 @@
 			"Name": "LocalWind",
 			"Enabled": true,
 			"SupportedTargetPlatforms": [
-				"Win64"
+				"Win64",
+				"Android",
+				"IOS"
 			]
 		},
 		{
