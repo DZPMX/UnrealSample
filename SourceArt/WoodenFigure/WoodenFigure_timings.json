@@ -1,0 +1,13 @@
+{
+  "cancel_window_start": {
+    "Attack1": 0.4,
+    "Attack2": 0.36666666666666664,
+    "Attack3": 0.4,
+    "Attack4": 0.9333333333333333
+  },
+  "charge_sections": {
+    "Enter": 0.0,
+    "Charging": 0.3,
+    "Charged": 0.9
+  }
+}

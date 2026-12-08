@@ -1,0 +1,30 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Character 3C",
+	"Description": "Sword-and-shield third-person character, camera and controls for project demos.",
+	"Category": "Gameplay",
+	"CanContainContent": true,
+	"EnabledByDefault": true,
+	"Installed": false,
+	"SupportedTargetPlatforms": [ "Win64", "Android", "IOS" ],
+	"Modules": [
+		{
+			"Name": "Character3C",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [ "Win64", "Android", "IOS" ]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "EnhancedInput",
+			"Enabled": true
+		},
+		{
+			"Name": "LocalWind",
+			"Enabled": true
+		}
+	]
+}
