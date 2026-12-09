@@ -293,6 +293,11 @@ FString FFoliageBakerBakeMaterialOverrideSet::BuildReportDetails() const
 
 namespace
 {
+	// Shader tag carried only by the transient bake proxy. The FoliageBaker mesh
+	// material shaders compile only for materials with this tag, so project
+	// materials and cooked shader maps never contain them.
+	const FName BakeProxyShaderTag(TEXT("FoliageBaker.BakeProxy"));
+
 	// FoliageBaker bakes a StaticMesh asset rather than a particular component
 	// instance, so PerInstanceCustomData expressions keep their graph defaults.
 	class FFoliageBakerExportMaterialCompiler final
@@ -335,6 +340,7 @@ namespace
 		static bool ShouldCompilePermutation(const FMeshMaterialShaderPermutationParameters& Parameters)
 		{
 			return IsPCPlatform(Parameters.Platform)
+				&& Parameters.MaterialParameters.MaterialShaderTags.Contains(BakeProxyShaderTag)
 				&& Parameters.VertexFactoryType
 				&& Parameters.VertexFactoryType->GetFName() == FName(TEXT("FLocalVertexFactory"));
 		}
@@ -660,11 +666,8 @@ namespace
 		BaseColor,
 		ObjectSpaceNormal,
 		SourceTriangleId,
-		AmbientOcclusion,
 		Roughness,
 		Specular,
-		Metallic,
-		Emission,
 	};
 
 	const TCHAR* GetMaskedOutputName(const EFoliageBakerMaskedOutput Output)
@@ -673,11 +676,8 @@ namespace
 		{
 		case EFoliageBakerMaskedOutput::BaseColor: return TEXT("BaseColor");
 		case EFoliageBakerMaskedOutput::SourceTriangleId: return TEXT("SourceTriangleId");
-		case EFoliageBakerMaskedOutput::AmbientOcclusion: return TEXT("AmbientOcclusion");
 		case EFoliageBakerMaskedOutput::Roughness: return TEXT("Roughness");
 		case EFoliageBakerMaskedOutput::Specular: return TEXT("Specular");
-		case EFoliageBakerMaskedOutput::Metallic: return TEXT("Metallic");
-		case EFoliageBakerMaskedOutput::Emission: return TEXT("Emission");
 		case EFoliageBakerMaskedOutput::ObjectSpaceNormal:
 		default: return TEXT("ObjectSpaceNormal");
 		}
@@ -692,16 +692,10 @@ namespace
 			return EMaterialShaderMapUsage::MaterialExportBaseColor;
 		case EFoliageBakerMaskedOutput::SourceTriangleId:
 			return EMaterialShaderMapUsage::MaterialExportEmissive;
-		case EFoliageBakerMaskedOutput::AmbientOcclusion:
-			return EMaterialShaderMapUsage::MaterialExportAO;
 		case EFoliageBakerMaskedOutput::Roughness:
 			return EMaterialShaderMapUsage::MaterialExportRoughness;
 		case EFoliageBakerMaskedOutput::Specular:
 			return EMaterialShaderMapUsage::MaterialExportSpecular;
-		case EFoliageBakerMaskedOutput::Metallic:
-			return EMaterialShaderMapUsage::MaterialExportMetallic;
-		case EFoliageBakerMaskedOutput::Emission:
-			return EMaterialShaderMapUsage::MaterialExportEmissive;
 		case EFoliageBakerMaskedOutput::ObjectSpaceNormal:
 		default:
 			return EMaterialShaderMapUsage::MaterialExportNormal;
@@ -735,14 +729,6 @@ namespace
 				SourceMaterialId.C ^ 0x43544E4Fu, // "CTNO"
 				SourceMaterialId.D ^ 0x524D414Cu ^ CompilerSemanticVersion);
 		}
-		if (Output == EFoliageBakerMaskedOutput::AmbientOcclusion)
-		{
-			return FGuid(
-				SourceMaterialId.A ^ 0x4642414Fu,
-				SourceMaterialId.B ^ 0x414D4249u,
-				SourceMaterialId.C ^ 0x454E544Fu,
-				SourceMaterialId.D ^ 0x43434C55u ^ CompilerSemanticVersion);
-		}
 		if (Output == EFoliageBakerMaskedOutput::Roughness)
 		{
 			return FGuid(
@@ -759,22 +745,6 @@ namespace
 				SourceMaterialId.C ^ 0x41523030u,
 				SourceMaterialId.D ^ 0x41564731u ^ CompilerSemanticVersion);
 		}
-		if (Output == EFoliageBakerMaskedOutput::Metallic)
-		{
-			return FGuid(
-				SourceMaterialId.A ^ 0x46424D45u,
-				SourceMaterialId.B ^ 0x54414C4Cu,
-				SourceMaterialId.C ^ 0x49433030u,
-				SourceMaterialId.D ^ 0x4D495832u ^ CompilerSemanticVersion);
-		}
-		if (Output == EFoliageBakerMaskedOutput::Emission)
-		{
-			return FGuid(
-				SourceMaterialId.A ^ 0x4642454Du,
-				SourceMaterialId.B ^ 0x49535349u,
-				SourceMaterialId.C ^ 0x4F4E3030u,
-				SourceMaterialId.D ^ 0x4D495833u ^ CompilerSemanticVersion);
-		}
 		return FGuid(
 			SourceMaterialId.A ^ 0x46424932u, // "FBI2"
 			SourceMaterialId.B ^ 0x534F5552u, // "SOUR"
@@ -785,8 +755,8 @@ namespace
 	// FExportMaterialProxy caches shaders inside its constructor. A derived proxy
 	// therefore cannot participate in that first translation, and a second
 	// CacheShaders call replaces the good first map with a null map. This direct
-	// proxy includes the real clip value and EarlyOpacityMask output during its
-	// one and only shader translation.
+	// proxy includes the real clip value during its one and only shader
+	// translation.
 	class FFoliageBakerMaskedMaterialProxy final : public FMaterial, public FMaterialRenderProxy
 	{
 	public:
@@ -947,45 +917,15 @@ namespace
 							Compiler->Mul(MidByte, Inv255)),
 						Compiler->Mul(LowByte, Inv255));
 				}
-				if (Output == EFoliageBakerMaskedOutput::AmbientOcclusion
-					|| Output == EFoliageBakerMaskedOutput::Roughness
-					|| Output == EFoliageBakerMaskedOutput::Specular
-					|| Output == EFoliageBakerMaskedOutput::Metallic
-					|| Output == EFoliageBakerMaskedOutput::Emission)
+				if (Output == EFoliageBakerMaskedOutput::Roughness
+					|| Output == EFoliageBakerMaskedOutput::Specular)
 				{
-					EMaterialProperty SourceProperty = MP_AmbientOcclusion;
-					if (Output == EFoliageBakerMaskedOutput::Roughness)
-					{
-						SourceProperty = MP_Roughness;
-						Compiler->SetSubstrateMaterialExportType(
-							SME_Roughness,
-							ESubstrateMaterialExportContext::SMEC_Opaque,
-							BLEND_Opaque);
-					}
-					else if (Output == EFoliageBakerMaskedOutput::Specular)
-					{
-						SourceProperty = MP_Specular;
-						Compiler->SetSubstrateMaterialExportType(
-							SME_Specular,
-							ESubstrateMaterialExportContext::SMEC_Opaque,
-							BLEND_Opaque);
-					}
-					else if (Output == EFoliageBakerMaskedOutput::Metallic)
-					{
-						SourceProperty = MP_Metallic;
-						Compiler->SetSubstrateMaterialExportType(
-							SME_Metallic,
-							ESubstrateMaterialExportContext::SMEC_Opaque,
-							BLEND_Opaque);
-					}
-					else if (Output == EFoliageBakerMaskedOutput::Emission)
-					{
-						SourceProperty = MP_EmissiveColor;
-						Compiler->SetSubstrateMaterialExportType(
-							SME_Emissive,
-							ESubstrateMaterialExportContext::SMEC_Opaque,
-							BLEND_Opaque);
-					}
+					const bool bRoughness = Output == EFoliageBakerMaskedOutput::Roughness;
+					const EMaterialProperty SourceProperty = bRoughness ? MP_Roughness : MP_Specular;
+					Compiler->SetSubstrateMaterialExportType(
+						bRoughness ? SME_Roughness : SME_Specular,
+						ESubstrateMaterialExportContext::SMEC_Opaque,
+						BLEND_Opaque);
 					return MaterialInterface->CompileProperty(
 						&ProxyCompiler,
 						SourceProperty,
@@ -1036,9 +976,7 @@ namespace
 			if (Property == MP_OpacityMask)
 			{
 				// Keep regular OpacityMask in the same MaterialBaking source-position
-				// context as exported color/normal. EarlyOpacityMask is intentionally
-				// compiled by the engine as a custom output; that node's own contract
-				// only permits UV/texture/constant/vertex-color inputs.
+				// context as exported color/normal.
 				FFoliageBakerExportMaterialCompiler ProxyCompiler(Compiler);
 				return MaterialInterface->CompileProperty(&ProxyCompiler, MP_OpacityMask);
 			}
@@ -1103,6 +1041,10 @@ namespace
 			// finished clone is installed, left with bCompiledSuccessfully == false,
 			// and then cleared by BeginCompileShaderMap before Bake can render it.
 			return true;
+		}
+		virtual void GetShaderTags(TArray<FName>& OutShaderTags) const override
+		{
+			OutShaderTags.Add(BakeProxyShaderTag);
 		}
 		virtual bool IsWireframe() const override { return Material && Material->Wireframe == 1; }
 		virtual bool IsMasked() const override { return bUseSourceMaskedClip; }
@@ -1573,11 +1515,8 @@ namespace
 		FFoliageBakerMaskedMaterialProxyOwner SourceTriangleIdProxy;
 		FFoliageBakerMaskedMaterialProxyOwner BaseColorProxy;
 		FFoliageBakerMaskedMaterialProxyOwner ObjectSpaceNormalProxy;
-		FFoliageBakerMaskedMaterialProxyOwner AmbientOcclusionProxy;
 		FFoliageBakerMaskedMaterialProxyOwner RoughnessProxy;
 		FFoliageBakerMaskedMaterialProxyOwner SpecularProxy;
-		FFoliageBakerMaskedMaterialProxyOwner MetallicProxy;
-		FFoliageBakerMaskedMaterialProxyOwner EmissionProxy;
 	};
 
 	struct FFoliageBakerFixedFrameWPOMaterialResources
@@ -1598,11 +1537,8 @@ namespace
 		TStrongObjectPtr<UTextureRenderTarget2D> SourceTriangleIdTarget;
 		TStrongObjectPtr<UTextureRenderTarget2D> BaseColorTarget;
 		TStrongObjectPtr<UTextureRenderTarget2D> ObjectSpaceNormalTarget;
-		TStrongObjectPtr<UTextureRenderTarget2D> AmbientOcclusionTarget;
 		TStrongObjectPtr<UTextureRenderTarget2D> RoughnessTarget;
 		TStrongObjectPtr<UTextureRenderTarget2D> SpecularTarget;
-		TStrongObjectPtr<UTextureRenderTarget2D> MetallicTarget;
-		TStrongObjectPtr<UTextureRenderTarget2D> EmissionTarget;
 		TArray<FFoliageBakerDepthCorrectTileMaterialResources> Resources;
 	};
 
@@ -2325,12 +2261,8 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 		CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, false);
 	TStrongObjectPtr<UTextureRenderTarget2D> BaseColorTarget;
 	TStrongObjectPtr<UTextureRenderTarget2D> ObjectSpaceNormalTarget;
-	TStrongObjectPtr<UTextureRenderTarget2D> AmbientOcclusionTarget;
 	TStrongObjectPtr<UTextureRenderTarget2D> RoughnessTarget;
 	TStrongObjectPtr<UTextureRenderTarget2D> SpecularTarget;
-	TStrongObjectPtr<UTextureRenderTarget2D> MetallicTarget;
-	TStrongObjectPtr<UTextureRenderTarget2D> EmissionTarget;
-	const bool bBakeRoughness = Request.bBakePackedMix || Request.bBakeRoughnessSpecular;
 	if (Request.bBakeBaseColor)
 	{
 		BaseColorTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, true);
@@ -2339,29 +2271,16 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 	{
 		ObjectSpaceNormalTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, false);
 	}
-	if (Request.bBakePackedMix)
-	{
-		AmbientOcclusionTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::White, false);
-		MetallicTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, false);
-		EmissionTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, false);
-	}
-	if (bBakeRoughness)
-	{
-		RoughnessTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor(0.5f, 0.5f, 0.5f), false);
-	}
 	if (Request.bBakeRoughnessSpecular)
 	{
+		RoughnessTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor(0.5f, 0.5f, 0.5f), false);
 		SpecularTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor(0.5f, 0.5f, 0.5f), false);
 	}
 	if (!SourceTriangleIdTarget.IsValid()
 		|| (Request.bBakeBaseColor && !BaseColorTarget.IsValid())
 		|| (Request.bBakeObjectSpaceNormal && !ObjectSpaceNormalTarget.IsValid())
-		|| (bBakeRoughness && !RoughnessTarget.IsValid())
-		|| (Request.bBakeRoughnessSpecular && !SpecularTarget.IsValid())
-		|| (Request.bBakePackedMix
-			&& (!AmbientOcclusionTarget.IsValid()
-				|| !MetallicTarget.IsValid()
-				|| !EmissionTarget.IsValid())))
+		|| (Request.bBakeRoughnessSpecular
+			&& (!RoughnessTarget.IsValid() || !SpecularTarget.IsValid())))
 	{
 		SetMaskedBakeError(OutError, TEXT("Depth-correct tile bake could not allocate its render targets."));
 		return false;
@@ -2438,32 +2357,7 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 				return false;
 			}
 		}
-		if (Request.bBakePackedMix)
-		{
-			Resource.AmbientOcclusionProxy =
-				FFoliageBakerMaskedMaterialProxyOwner(
-					new FFoliageBakerMaskedMaterialProxy(
-						*Input.MaterialInterface,
-						EFoliageBakerMaskedOutput::AmbientOcclusion));
-			Resource.MetallicProxy =
-				FFoliageBakerMaskedMaterialProxyOwner(
-					new FFoliageBakerMaskedMaterialProxy(
-						*Input.MaterialInterface,
-						EFoliageBakerMaskedOutput::Metallic));
-			Resource.EmissionProxy =
-				FFoliageBakerMaskedMaterialProxyOwner(
-					new FFoliageBakerMaskedMaterialProxy(
-						*Input.MaterialInterface,
-						EFoliageBakerMaskedOutput::Emission));
-			if (!FinishProxy(*Resource.AmbientOcclusionProxy, TEXT("ambient-occlusion"))
-				|| !FinishProxy(*Resource.MetallicProxy, TEXT("metallic"))
-				|| !FinishProxy(*Resource.EmissionProxy, TEXT("emission")))
-			{
-				FlushRenderingCommands();
-				return false;
-			}
-		}
-		if (bBakeRoughness)
+		if (Request.bBakeRoughnessSpecular)
 		{
 			Resource.RoughnessProxy =
 				FFoliageBakerMaskedMaterialProxyOwner(
@@ -2497,11 +2391,8 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 	RenderPayload->SourceTriangleIdTarget = SourceTriangleIdTarget;
 	RenderPayload->BaseColorTarget = BaseColorTarget;
 	RenderPayload->ObjectSpaceNormalTarget = ObjectSpaceNormalTarget;
-	RenderPayload->AmbientOcclusionTarget = AmbientOcclusionTarget;
 	RenderPayload->RoughnessTarget = RoughnessTarget;
 	RenderPayload->SpecularTarget = SpecularTarget;
-	RenderPayload->MetallicTarget = MetallicTarget;
-	RenderPayload->EmissionTarget = EmissionTarget;
 	RenderPayload->Resources = MoveTemp(Resources);
 	const FIntPoint TextureSize = Request.TextureSize;
 	const FVector ViewOrigin =
@@ -2564,12 +2455,6 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 						RHICmdList,
 						View.GetFeatureLevel());
 				}
-				if (Resource.AmbientOcclusionProxy)
-				{
-					Resource.AmbientOcclusionProxy->UpdateUniformExpressionCacheIfNeeded(
-						RHICmdList,
-						View.GetFeatureLevel());
-				}
 				if (Resource.RoughnessProxy)
 				{
 					Resource.RoughnessProxy->UpdateUniformExpressionCacheIfNeeded(
@@ -2582,34 +2467,19 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 						RHICmdList,
 						View.GetFeatureLevel());
 				}
-				if (Resource.MetallicProxy)
-				{
-					Resource.MetallicProxy->UpdateUniformExpressionCacheIfNeeded(
-						RHICmdList,
-						View.GetFeatureLevel());
-					Resource.EmissionProxy->UpdateUniformExpressionCacheIfNeeded(
-						RHICmdList,
-						View.GetFeatureLevel());
-				}
 			}
 			FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions();
 
 			TArray<FMeshBatch> SourceTriangleIdBatches;
 			TArray<FMeshBatch> BaseColorBatches;
 			TArray<FMeshBatch> ObjectSpaceNormalBatches;
-			TArray<FMeshBatch> AmbientOcclusionBatches;
 			TArray<FMeshBatch> RoughnessBatches;
 			TArray<FMeshBatch> SpecularBatches;
-			TArray<FMeshBatch> MetallicBatches;
-			TArray<FMeshBatch> EmissionBatches;
 			SourceTriangleIdBatches.Reserve(RenderPayload->Resources.Num());
 			BaseColorBatches.Reserve(RenderPayload->Resources.Num());
 			ObjectSpaceNormalBatches.Reserve(RenderPayload->Resources.Num());
-			AmbientOcclusionBatches.Reserve(RenderPayload->Resources.Num());
 			RoughnessBatches.Reserve(RenderPayload->Resources.Num());
 			SpecularBatches.Reserve(RenderPayload->Resources.Num());
-			MetallicBatches.Reserve(RenderPayload->Resources.Num());
-			EmissionBatches.Reserve(RenderPayload->Resources.Num());
 			for (int32 ResourceIndex = 0;
 				ResourceIndex < RenderPayload->Resources.Num();
 				++ResourceIndex)
@@ -2636,12 +2506,6 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 						*Resource.ObjectSpaceNormalProxy,
 						ResourceIndex));
 				}
-				if (Resource.AmbientOcclusionProxy)
-				{
-					AmbientOcclusionBatches.Add(Resource.Mesh->MakeMeshBatch(
-						*Resource.AmbientOcclusionProxy,
-						ResourceIndex));
-				}
 				if (Resource.RoughnessProxy)
 				{
 					RoughnessBatches.Add(Resource.Mesh->MakeMeshBatch(
@@ -2652,15 +2516,6 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 				{
 					SpecularBatches.Add(Resource.Mesh->MakeMeshBatch(
 						*Resource.SpecularProxy,
-						ResourceIndex));
-				}
-				if (Resource.MetallicProxy)
-				{
-					MetallicBatches.Add(Resource.Mesh->MakeMeshBatch(
-						*Resource.MetallicProxy,
-						ResourceIndex));
-					EmissionBatches.Add(Resource.Mesh->MakeMeshBatch(
-						*Resource.EmissionProxy,
 						ResourceIndex));
 				}
 			}
@@ -2676,20 +2531,11 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 			FRDGTextureRef ObjectSpaceNormalTexture = RenderPayload->ObjectSpaceNormalTarget
 				? RenderPayload->ObjectSpaceNormalTarget->GetRenderTargetResource()->GetRenderTargetTexture(GraphBuilder)
 				: nullptr;
-			FRDGTextureRef AmbientOcclusionTexture = RenderPayload->AmbientOcclusionTarget
-				? RenderPayload->AmbientOcclusionTarget->GetRenderTargetResource()->GetRenderTargetTexture(GraphBuilder)
-				: nullptr;
 			FRDGTextureRef RoughnessTexture = RenderPayload->RoughnessTarget
 				? RenderPayload->RoughnessTarget->GetRenderTargetResource()->GetRenderTargetTexture(GraphBuilder)
 				: nullptr;
 			FRDGTextureRef SpecularTexture = RenderPayload->SpecularTarget
 				? RenderPayload->SpecularTarget->GetRenderTargetResource()->GetRenderTargetTexture(GraphBuilder)
-				: nullptr;
-			FRDGTextureRef MetallicTexture = RenderPayload->MetallicTarget
-				? RenderPayload->MetallicTarget->GetRenderTargetResource()->GetRenderTargetTexture(GraphBuilder)
-				: nullptr;
-			FRDGTextureRef EmissionTexture = RenderPayload->EmissionTarget
-				? RenderPayload->EmissionTarget->GetRenderTargetResource()->GetRenderTargetTexture(GraphBuilder)
 				: nullptr;
 			FRDGTextureRef DepthTexture = GraphBuilder.CreateTexture(
 				FRDGTextureDesc::Create2D(
@@ -2801,10 +2647,6 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 						Batches);
 				};
 				AddAttributePass(
-					TEXT("FoliageBaker.DepthCorrectTile.AmbientOcclusion"),
-					AmbientOcclusionTexture,
-					AmbientOcclusionBatches);
-				AddAttributePass(
 					TEXT("FoliageBaker.DepthCorrectTile.Roughness"),
 					RoughnessTexture,
 					RoughnessBatches);
@@ -2812,14 +2654,6 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 					TEXT("FoliageBaker.DepthCorrectTile.Specular"),
 					SpecularTexture,
 					SpecularBatches);
-				AddAttributePass(
-					TEXT("FoliageBaker.DepthCorrectTile.Metallic"),
-					MetallicTexture,
-					MetallicBatches);
-				AddAttributePass(
-					TEXT("FoliageBaker.DepthCorrectTile.Emission"),
-					EmissionTexture,
-					EmissionBatches);
 			}
 			GraphBuilder.Execute();
 		});
@@ -2841,43 +2675,20 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 		|| ReadPixels(*BaseColorTarget.Get(), OutResult.BaseColor);
 	const bool bReadObjectSpaceNormal = !Request.bBakeObjectSpaceNormal
 		|| ReadPixels(*ObjectSpaceNormalTarget.Get(), OutResult.ObjectSpaceNormal);
-	TArray<FColor> AmbientOcclusionPixels;
 	TArray<FColor> RoughnessPixels;
 	TArray<FColor> SpecularPixels;
-	TArray<FColor> MetallicPixels;
-	TArray<FColor> EmissionPixels;
-	const bool bReadRoughness = !bBakeRoughness
-		|| ReadPixels(*RoughnessTarget.Get(), RoughnessPixels);
-	const bool bReadSpecular = !Request.bBakeRoughnessSpecular
-		|| ReadPixels(*SpecularTarget.Get(), SpecularPixels);
-	const bool bReadPackedMix = !Request.bBakePackedMix
-		|| (ReadPixels(*AmbientOcclusionTarget.Get(), AmbientOcclusionPixels)
-			&& ReadPixels(*MetallicTarget.Get(), MetallicPixels)
-			&& ReadPixels(*EmissionTarget.Get(), EmissionPixels));
+	const bool bReadRoughnessSpecular = !Request.bBakeRoughnessSpecular
+		|| (ReadPixels(*RoughnessTarget.Get(), RoughnessPixels)
+			&& ReadPixels(*SpecularTarget.Get(), SpecularPixels));
 	RenderPayload->Resources.Reset();
 	if (!bReadSourceTriangleId
 		|| !bReadBaseColor
 		|| !bReadObjectSpaceNormal
-		|| !bReadRoughness
-		|| !bReadSpecular
-		|| !bReadPackedMix)
+		|| !bReadRoughnessSpecular)
 	{
 		OutResult = FFoliageBakerDepthCorrectTileResult();
 		SetMaskedBakeError(OutError, TEXT("Depth-correct tile GPU readback failed or returned an invalid size."));
 		return false;
-	}
-	if (Request.bBakePackedMix)
-	{
-		OutResult.PackedMix.SetNumUninitialized(static_cast<int32>(ExpectedPixelCount));
-		for (int32 PixelIndex = 0; PixelIndex < OutResult.PackedMix.Num(); ++PixelIndex)
-		{
-			const FColor& Emission = EmissionPixels[PixelIndex];
-			OutResult.PackedMix[PixelIndex] = FColor(
-				AmbientOcclusionPixels[PixelIndex].R,
-				RoughnessPixels[PixelIndex].R,
-				MetallicPixels[PixelIndex].R,
-				FMath::Max3(Emission.R, Emission.G, Emission.B));
-		}
 	}
 	if (Request.bBakeRoughnessSpecular)
 	{

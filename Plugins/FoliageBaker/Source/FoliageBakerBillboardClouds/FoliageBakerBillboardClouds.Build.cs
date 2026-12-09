@@ -12,6 +12,7 @@ public class FoliageBakerBillboardClouds : ModuleRules
 				"Core",
 				"CoreUObject",
 				"FoliageBakerCore",
+				"FoliageBakerEditorCommon",
 			}
 		);
 
@@ -19,7 +20,6 @@ public class FoliageBakerBillboardClouds : ModuleRules
 			new string[]
 			{
 				"Engine",
-				"FoliageBakerEditorCommon",
 				"MeshDescription",
 				"StaticMeshDescription",
 				"MaterialBaking",

@@ -1558,7 +1558,10 @@ namespace UE::FoliageBaker::PlaneCover
 
 						if (bHasVertexColors)
 						{
-							const FLinearColor SourceColor = ColorVertexBuffer.VertexColor(RenderVertexIndex).ReinterpretAsLinear();
+							// Render vertex colors are sRGB-encoded FColor; decode them to the
+							// linear MeshDescription convention used by every consumer.
+							const FLinearColor SourceColor =
+								FLinearColor::FromSRGBColor(ColorVertexBuffer.VertexColor(RenderVertexIndex));
 							Triangle.VertexColors[VertexIndex] = FVector4f(SourceColor.R, SourceColor.G, SourceColor.B, SourceColor.A);
 						}
 
@@ -1917,7 +1920,7 @@ namespace UE::FoliageBaker::PlaneCover
 		OutMeshDescription.ReserveNewPolygons(Result.Planes.Num() * QuadsPerPlane);
 
 		const FPolygonGroupID PolygonGroupID = OutMeshDescription.CreatePolygonGroup();
-		PolygonGroupImportedMaterialSlotNames[PolygonGroupID] = TEXT("BillboardProxy");
+		PolygonGroupImportedMaterialSlotNames[PolygonGroupID] = ProxyPlaneMaterialSlotName;
 
 		const double Padding = FMath::Max(0.0, Settings.ErrorTolerance * 0.5);
 		const double MinHalfExtent = FMath::Max(1.0, Settings.ErrorTolerance * 0.25);
@@ -2195,7 +2198,7 @@ namespace UE::FoliageBaker::PlaneCover
 		OutMeshDescription.ReserveNewPolygons(PlaneInfos.Num() * QuadsPerPlane);
 
 		const FPolygonGroupID PolygonGroupID = OutMeshDescription.CreatePolygonGroup();
-		PolygonGroupImportedMaterialSlotNames[PolygonGroupID] = TEXT("BillboardProxy");
+		PolygonGroupImportedMaterialSlotNames[PolygonGroupID] = ProxyPlaneMaterialSlotName;
 
 		InOutStats.PlaneCount = 0;
 		InOutStats.QuadCount = 0;

@@ -12,6 +12,7 @@ public class FoliageBakerCards : ModuleRules
 				"Core",
 				"CoreUObject",
 				"FoliageBakerCore",
+				"FoliageBakerEditorCommon",
 			}
 		);
 
@@ -19,7 +20,6 @@ public class FoliageBakerCards : ModuleRules
 			new string[]
 			{
 				"Engine",
-				"FoliageBakerEditorCommon",
 				"MaterialBaking",
 				"MeshDescription",
 				"MeshReductionInterface",

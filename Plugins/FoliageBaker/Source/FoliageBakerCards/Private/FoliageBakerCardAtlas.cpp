@@ -125,7 +125,6 @@ namespace UE::FoliageBaker::Cards::Atlas
 		FFoliageBakerProxyGeometry& InOutGeometry,
 		TArray<FColor>& ColorAtlasPixels,
 		TArray<FColor>& NormalPixels,
-		TArray<FColor>& MixPixels,
 		TArray<FColor>& PRTShadowPixels,
 		ProjectedAtlasBake::FStats& InOutStats,
 		const EOuterCropMode CropMode,
@@ -267,15 +266,12 @@ namespace UE::FoliageBaker::Cards::Atlas
 			OutCroppedPixels.Init(BackgroundColor, NewWidth * NewHeight);
 			for (int32 Y = 0; Y < CopyHeight; ++Y)
 			{
-				const FColor* SourceRow =
-					SourcePixels.GetData() + (CopyMinY + Y) * OldWidth + CopyMinX;
-				FColor* DestinationRow =
-					OutCroppedPixels.GetData()
-					+ (ContentOffsetY + Y) * NewWidth
-					+ ContentOffsetX;
+				const int32 SourceRowStart = (CopyMinY + Y) * OldWidth + CopyMinX;
+				const int32 DestinationRowStart =
+					(ContentOffsetY + Y) * NewWidth + ContentOffsetX;
 				FMemory::Memcpy(
-					DestinationRow,
-					SourceRow,
+					&OutCroppedPixels[DestinationRowStart],
+					&SourcePixels[SourceRowStart],
 					static_cast<SIZE_T>(CopyWidth) * sizeof(FColor));
 			}
 			return true;
@@ -283,7 +279,6 @@ namespace UE::FoliageBaker::Cards::Atlas
 
 		TArray<FColor> CroppedColorAtlasPixels;
 		TArray<FColor> CroppedNormalPixels;
-		TArray<FColor> CroppedMixPixels;
 		TArray<FColor> CroppedPRTShadowPixels;
 		if (!BuildCroppedPixels(
 				ColorAtlasPixels,
@@ -293,10 +288,6 @@ namespace UE::FoliageBaker::Cards::Atlas
 				NormalPixels,
 				FColor(128, 128, 0, 128),
 				CroppedNormalPixels)
-			|| !BuildCroppedPixels(
-				MixPixels,
-				FColor(255, 128, 0, 0),
-				CroppedMixPixels)
 			|| !BuildCroppedPixels(
 				PRTShadowPixels,
 				PRTShadow::UnoccludedCoefficients,
@@ -364,7 +355,6 @@ namespace UE::FoliageBaker::Cards::Atlas
 
 		ColorAtlasPixels = MoveTemp(CroppedColorAtlasPixels);
 		NormalPixels = MoveTemp(CroppedNormalPixels);
-		MixPixels = MoveTemp(CroppedMixPixels);
 		PRTShadowPixels = MoveTemp(CroppedPRTShadowPixels);
 		InOutStats.Width = NewWidth;
 		InOutStats.Height = NewHeight;

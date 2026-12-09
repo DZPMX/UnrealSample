@@ -23,6 +23,7 @@ public class FoliageBakerEditorCommon : ModuleRules
 				"AssetRegistry",
 				"Engine",
 				"InputCore",
+				"MessageLog",
 				"Slate",
 				"SlateCore",
 				"UnrealEd",

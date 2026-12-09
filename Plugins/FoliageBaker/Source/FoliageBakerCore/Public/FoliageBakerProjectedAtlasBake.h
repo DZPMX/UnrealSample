@@ -94,7 +94,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		// RG: octahedral normal in the policy's normal frame; B: trunk 128 / leaf 255.
 		// A: shared WPO-bounds depth, near 1 / far 0; uncovered pixels store 128.
 		TArray<FColor> NormalPixels;
-		TArray<FColor> MixPixels;
 		TArray<FColor> PRTShadowPixels;
 		FStats Stats;
 	};

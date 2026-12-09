@@ -23,7 +23,6 @@ namespace UE::FoliageBaker::Cards::Atlas
 		FFoliageBakerProxyGeometry& InOutGeometry,
 		TArray<FColor>& ColorAtlasPixels,
 		TArray<FColor>& NormalPixels,
-		TArray<FColor>& MixPixels,
 		TArray<FColor>& PRTShadowPixels,
 		ProjectedAtlasBake::FStats& InOutStats,
 		EOuterCropMode CropMode,

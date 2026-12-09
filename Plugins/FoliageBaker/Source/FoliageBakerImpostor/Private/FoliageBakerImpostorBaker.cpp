@@ -1,6 +1,7 @@
 #include "FoliageBakerImpostorBaker.h"
 
 #include "FoliageBakerAssetBuilder.h"
+#include "FoliageBakerBakeReport.h"
 #include "FoliageBakerAtlasTools.h"
 #include "FoliageBakerImpostorSettings.h"
 #include "FoliageBakerMaskedMaterialBaker.h"
@@ -8,6 +9,7 @@
 #include "FoliageBakerPlaneCover.h"
 #include "FoliageBakerPRTShadow.h"
 #include "FoliageBakerProjectedMaterialBake.h"
+#include "FoliageBakerProxyAssets.h"
 #include "FoliageBakerProxyPreflight.h"
 #include "FoliageBakerSourceMesh.h"
 #include "Containers/Set.h"
@@ -30,7 +32,6 @@ namespace
 	namespace PRTShadow = UE::FoliageBaker::PRTShadow;
 
 	constexpr int32 ImpostorProjectionGuardPixels = 2;
-	const FString PRTShadowTextureSuffix = FString(TEXT("_Impostor")) + PRTShadow::TextureSuffix;
 
 	struct FImpostorCaptureView
 	{
@@ -70,7 +71,6 @@ namespace
 		TArray<UE::FoliageBaker::PlaneCover::FPlaneProxyPlaneInfo> TileInfos;
 		TArray<FColor> BaseColorPixels;
 		TArray<FColor> NormalMaskDepthPixels;
-		TArray<FColor> MixPixels;
 		TArray<FColor> PRTShadowPixels;
 		TArray<float> CoverageValues;
 		FFoliageBakerWorldPositionOffsetStats WorldPositionOffsetStats;
@@ -182,7 +182,7 @@ namespace
 		}
 
 		int32 AtlasResolution = FMath::Clamp(
-			Settings.TextureResolution,
+			Settings.TextureAtlasResolution,
 			UE::FoliageBaker::TextureResolution::MinimumSupportedAtlasResolution,
 			UE::FoliageBaker::TextureResolution::MaximumSupportedAtlasResolution);
 		double MatchedTargetTexelSizeCm = 0.0;
@@ -191,7 +191,7 @@ namespace
 		{
 			const int32 MaximumAtlasResolution =
 				UE::FoliageBaker::TextureResolution::FloorToSupportedPowerOfTwo(
-					Settings.TextureResolution);
+					Settings.TextureAtlasResolution);
 			const int32 MinimumAtlasResolution =
 				UE::FoliageBaker::TextureResolution::ResolveMinimumAtlasResolution(
 					Settings.MinimumTextureAtlasResolution,
@@ -283,14 +283,6 @@ namespace
 				0,
 				UE::FoliageBaker::Atlas::EncodeUnitFloat(0.5f)),
 			PixelCount);
-		if (Settings.bBakeMix)
-		{
-			InOutData.MixPixels.Init(FColor(255, 128, 0, 0), PixelCount);
-		}
-		else
-		{
-			InOutData.MixPixels.Reset();
-		}
 
 		TBitArray<> CoverageMask;
 		CoverageMask.Init(false, PixelCount);
@@ -362,8 +354,7 @@ namespace
 			DepthCorrectRequest.bFlipProjectionV = true;
 			DepthCorrectRequest.bBakeBaseColor = Settings.bBakeBaseColorAlphaMask;
 			DepthCorrectRequest.bBakeObjectSpaceNormal = Settings.bBakeNormalMaskDepth;
-			DepthCorrectRequest.bBakePackedMix = Settings.bBakeMix;
-			DepthCorrectRequest.bBakeRoughnessSpecular = !Settings.bBakeMix;
+			DepthCorrectRequest.bBakeRoughnessSpecular = true;
 			DepthCorrectRequest.Materials.Reserve(ReferencedMaterialIndices.Num());
 
 			for (const int32 MaterialIndex : ReferencedMaterialIndices)
@@ -463,18 +454,15 @@ namespace
 			if (DepthCorrectResult.SourceTriangleIdAndDepth.Num() != TilePixelCount
 				|| (Settings.bBakeBaseColorAlphaMask && DepthCorrectResult.BaseColor.Num() != TilePixelCount)
 				|| (Settings.bBakeNormalMaskDepth && DepthCorrectResult.ObjectSpaceNormal.Num() != TilePixelCount)
-				|| (Settings.bBakeMix && DepthCorrectResult.PackedMix.Num() != TilePixelCount)
-				|| (!Settings.bBakeMix
-					&& (DepthCorrectResult.Roughness.Num() != TilePixelCount
-						|| DepthCorrectResult.Specular.Num() != TilePixelCount)))
+				|| DepthCorrectResult.Roughness.Num() != TilePixelCount
+				|| DepthCorrectResult.Specular.Num() != TilePixelCount)
 			{
 				OutError = FString::Printf(
-					TEXT("Impostor depth-correct tile returned invalid sizes for frame %d: base=%d, id=%d, normal=%d, mix=%d, roughness=%d, specular=%d, expected=%d."),
+					TEXT("Impostor depth-correct tile returned invalid sizes for frame %d: base=%d, id=%d, normal=%d, roughness=%d, specular=%d, expected=%d."),
 					ViewIndex,
 					DepthCorrectResult.BaseColor.Num(),
 					DepthCorrectResult.SourceTriangleIdAndDepth.Num(),
 					DepthCorrectResult.ObjectSpaceNormal.Num(),
-					DepthCorrectResult.PackedMix.Num(),
 					DepthCorrectResult.Roughness.Num(),
 					DepthCorrectResult.Specular.Num(),
 					TilePixelCount);
@@ -507,13 +495,10 @@ namespace
 					}
 
 					const FSourceTriangle& Triangle = InOutData.Triangles[TriangleIndex];
-					if (!Settings.bBakeMix)
-					{
-						InOutData.Stats.MaterialAverages.AddSample(
-							Triangle.bIsTrunk,
-							DepthCorrectResult.Roughness[TileIndex].R,
-							DepthCorrectResult.Specular[TileIndex].R);
-					}
+					InOutData.Stats.MaterialAverages.AddSample(
+						Triangle.bIsTrunk,
+						DepthCorrectResult.Roughness[TileIndex].R,
+						DepthCorrectResult.Specular[TileIndex].R);
 					FVector2D ProjectedPoints[3];
 					for (int32 VertexIndex = 0; VertexIndex < 3; ++VertexIndex)
 					{
@@ -590,10 +575,6 @@ namespace
 						NormalCoverage[AtlasIndex] = true;
 					}
 
-					if (Settings.bBakeMix)
-					{
-						InOutData.MixPixels[AtlasIndex] = DepthCorrectResult.PackedMix[TileIndex];
-					}
 					++InOutData.Stats.PaintedPixels;
 				}
 			}
@@ -634,16 +615,6 @@ namespace
 			InOutData.NormalMaskDepthPixels.Reset();
 		}
 
-		if (Settings.bBakeMix)
-		{
-			UE::FoliageBaker::Atlas::FillTransparentRGBInsideTiles(
-				InOutData.MixPixels,
-				InOutData.Stats.AtlasWidth,
-				InOutData.Stats.AtlasHeight,
-				InOutData.TileInfos,
-				CoverageMask,
-				true);
-		}
 		if (Settings.bBakePRTShadowTex)
 		{
 			UE::FoliageBaker::Atlas::FillTransparentRGBInsideTiles(
@@ -1042,7 +1013,6 @@ namespace
 		FFoliageBakerSourceLODAssetParams Params;
 		Params.SourceLODIndex = Settings.SourceLODIndex;
 		Params.DesiredUVChannelCount = 1;
-		Params.MaterialSlotName = TEXT("ImpostorProxy");
 		Params.bRecomputeNormals = true;
 		Params.bRecomputeTangents = true;
 		Params.BaseLODModel = 0;
@@ -1050,64 +1020,11 @@ namespace
 		return Params;
 	}
 
-	FFoliageBakerProxyPreflightRequest BuildImpostorPreflightRequest(
-		const UFoliageBakerImpostorSettings& Settings)
-	{
-		FFoliageBakerProxyPreflightRequest Result;
-		Result.SourceLODAssetParams = BuildSourceLODAssetParams(Settings);
-		Result.SeparateMeshAssetSuffix = TEXT("_ImpostorProxy");
-		Result.bPlaceGeneratedAssetsNearReplacedLODAssets =
-			Settings.bPlaceGeneratedAssetsNearReplacedLODAssets;
-		if (Settings.bBakeBaseColorAlphaMask)
-		{
-			Result.GeneratedAssets.Add({
-				TEXT("Base Color / Alpha Mask"),
-				Settings.TextureOutputFolderName,
-				Settings.TextureNamePrefix,
-				Settings.BaseColorAlphaMaskTextureSuffix,
-				EFoliageBakerGeneratedAssetLocation::Texture});
-		}
-		if (Settings.bBakeNormalMaskDepth)
-		{
-			Result.GeneratedAssets.Add({
-				TEXT("Normal / Mask / Depth"),
-				Settings.TextureOutputFolderName,
-				Settings.TextureNamePrefix,
-				Settings.NormalMaskDepthTextureSuffix,
-				EFoliageBakerGeneratedAssetLocation::Texture});
-		}
-		if (Settings.bBakeMix)
-		{
-			Result.GeneratedAssets.Add({
-				TEXT("Mix"),
-				Settings.TextureOutputFolderName,
-				Settings.TextureNamePrefix,
-				Settings.MixTextureSuffix,
-				EFoliageBakerGeneratedAssetLocation::Texture});
-		}
-		if (Settings.bBakePRTShadowTex)
-		{
-			Result.GeneratedAssets.Add({
-				TEXT("PRTShadowTex"),
-				Settings.TextureOutputFolderName,
-				Settings.TextureNamePrefix,
-				PRTShadowTextureSuffix,
-				EFoliageBakerGeneratedAssetLocation::Texture});
-		}
-		Result.GeneratedAssets.Add({
-			TEXT("Material Instance"),
-			Settings.MaterialOutputFolderName,
-			Settings.MaterialInstanceNamePrefix,
-			Settings.MaterialInstanceNameSuffix,
-			EFoliageBakerGeneratedAssetLocation::Material});
-		return Result;
-	}
-
 	TStrongObjectPtr<UTexture2D> CreateTexture(
 		const UStaticMesh& SourceStaticMesh,
 		FFoliageBakerAssetTransaction& Transaction,
 		const UFoliageBakerImpostorSettings& Settings,
-		const FString& OutputPackagePathOverride,
+		const FFoliageBakerGeneratedAssetOutputFolders& OutputFolders,
 		const FString& Suffix,
 		const FFoliageBakerExistingAssetDecision& AssetDecision,
 		const TArray<FColor>& Pixels,
@@ -1119,13 +1036,12 @@ namespace
 		const EFoliageBakerTextureMipMode MipMode,
 		FString& OutError)
 	{
-		FFoliageBakerTextureAssetParams Params;
-		Params.OutputFolderName = Settings.TextureOutputFolderName;
-		Params.OutputPackagePathOverride = OutputPackagePathOverride;
-		Params.AssetNamePrefix = Settings.TextureNamePrefix;
-		Params.AssetNameSuffix = Suffix;
-		Params.ExistingAssetPolicy = AssetDecision.ExistingAssetPolicy;
-		Params.AssetNameVersion = AssetDecision.AssetNameVersion;
+		FFoliageBakerTextureAssetParams Params =
+			UE::FoliageBaker::ProxyAssets::MakeTextureAssetParams(
+				Settings,
+				OutputFolders,
+				AssetDecision,
+				Suffix);
 		Params.Width = Stats.AtlasWidth;
 		Params.Height = Stats.AtlasHeight;
 		Params.CompressionSettings = Compression;
@@ -1174,9 +1090,8 @@ namespace
 			TextureParameterNames.Add(Name);
 			return true;
 		};
-		return ValidateTextureName(Settings.bBakeBaseColorAlphaMask, Settings.BaseColorAlphaMaskTextureParameterName, TEXT("BaseColor/AlphaMask"))
+		return ValidateTextureName(Settings.bBakeBaseColorAlphaMask, Settings.ColorAtlasTextureParameterName, TEXT("BaseColor/AlphaMask"))
 			&& ValidateTextureName(Settings.bBakeNormalMaskDepth, Settings.NormalMaskDepthTextureParameterName, TEXT("Normal/Mask/Depth"))
-			&& ValidateTextureName(Settings.bBakeMix, Settings.MixTextureParameterName, TEXT("Mix"))
 			&& !Settings.FramesParameterName.IsNone()
 			&& !Settings.DefaultMeshSizeParameterName.IsNone()
 			&& !Settings.PivotOffsetParameterName.IsNone()
@@ -1195,16 +1110,28 @@ namespace
 	}
 }
 
+FFoliageBakerProxyPreflightRequest FFoliageBakerImpostorBaker::BuildPreflightRequest(
+	const UFoliageBakerImpostorSettings& Settings)
+{
+	return FFoliageBakerProxyPreflight::MakeRequest(
+		Settings,
+		BuildSourceLODAssetParams(Settings),
+		TEXT("_ImpostorProxy"),
+		Settings.bBakePRTShadowTex
+			? TOptional<FString>(Settings.PRTShadowTextureSuffix)
+			: TOptional<FString>());
+}
+
 FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 	UStaticMesh& SourceStaticMesh,
 	UMaterialInstanceConstant& MaterialTemplate,
 	const UFoliageBakerImpostorSettings& Settings,
-	const FFoliageBakerMeshOutputSelector& MeshOutputSelector)
+	const FFoliageBakerProxyPreflightResult& PreflightResult)
 {
 	FFoliageBakerImpostorBakeResult Result;
 	FString Error;
 	if (!Settings.bBakeBaseColorAlphaMask && !Settings.bBakeNormalMaskDepth
-		&& !Settings.bBakeMix && !Settings.bBakePRTShadowTex)
+		&& !Settings.bBakePRTShadowTex)
 	{
 		Result.Report = FString::Printf(TEXT("%s\n  failed: no Impostor texture output is enabled."), *SourceStaticMesh.GetName());
 		return Result;
@@ -1225,31 +1152,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		{
 			Error = TEXT("One or more runtime material parameter names are None.");
 		}
-		Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
-		return Result;
-	}
-	FFoliageBakerProxyPreflightResult PreflightResult;
-	const EFoliageBakerProxyPreflightStatus PreflightStatus =
-		FFoliageBakerProxyPreflight::Run(
-			SourceStaticMesh,
-			BuildImpostorPreflightRequest(Settings),
-			MeshOutputSelector,
-			PreflightResult,
-			Error);
-	if (PreflightStatus == EFoliageBakerProxyPreflightStatus::Cancelled)
-	{
-		Result.bCancelled = true;
-		Result.Report = FString::Printf(
-			TEXT("%s\n  cancelled: asset output was not confirmed and no bake work was started."),
-			*SourceStaticMesh.GetName());
-		return Result;
-	}
-	if (PreflightStatus == EFoliageBakerProxyPreflightStatus::Failed)
-	{
-		Result.Report = FString::Printf(
-			TEXT("%s\n  failed: %s"),
-			*SourceStaticMesh.GetName(),
-			*Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 		return Result;
 	}
 
@@ -1263,7 +1166,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			SourceMeshData,
 			Error))
 	{
-		Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 		return Result;
 	}
 	BakeData.PrimitiveBounds = SourceMeshData.SourceLODBounds;
@@ -1306,7 +1209,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		BakeData.SharedCaptureHalfExtent);
 	if (!BakeViewAtlas(SourceStaticMesh, Settings, BakeData, Error))
 	{
-		Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), Error.IsEmpty() ? TEXT("no visible Impostor pixels were captured.") : *Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), FString(Error.IsEmpty() ? TEXT("no visible Impostor pixels were captured.") : *Error));
 		return Result;
 	}
 
@@ -1321,7 +1224,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			MeshDescription,
 			Error))
 	{
-		Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 		return Result;
 	}
 
@@ -1332,7 +1235,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			SourceStaticMesh,
 			Transaction,
 			Settings,
-			PreflightResult.OutputFolders.TexturePackagePath,
+			PreflightResult.OutputFolders,
 			Settings.BaseColorAlphaMaskTextureSuffix,
 			PreflightResult.ExistingAssetDecision,
 			BakeData.BaseColorPixels,
@@ -1345,7 +1248,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			Error);
 		if (!Result.BaseColorAlphaMaskTexture)
 		{
-			Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
+			Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 			return Result;
 		}
 	}
@@ -1356,7 +1259,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			SourceStaticMesh,
 			Transaction,
 			Settings,
-			PreflightResult.OutputFolders.TexturePackagePath,
+			PreflightResult.OutputFolders,
 			Settings.NormalMaskDepthTextureSuffix,
 			PreflightResult.ExistingAssetDecision,
 			BakeData.NormalMaskDepthPixels,
@@ -1372,31 +1275,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			Error);
 		if (!Result.NormalMaskDepthTexture)
 		{
-			Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
-			return Result;
-		}
-	}
-
-	if (Settings.bBakeMix)
-	{
-		Result.MixTexture = CreateTexture(
-			SourceStaticMesh,
-			Transaction,
-			Settings,
-			PreflightResult.OutputFolders.TexturePackagePath,
-			Settings.MixTextureSuffix,
-			PreflightResult.ExistingAssetDecision,
-			BakeData.MixPixels,
-			BakeData.Stats,
-			TC_BC7,
-			TEXTUREGROUP_WorldSpecular,
-			false,
-			FColor(255, 128, 0, 0),
-			EFoliageBakerTextureMipMode::Default,
-			Error);
-		if (!Result.MixTexture)
-		{
-			Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
+			Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 			return Result;
 		}
 	}
@@ -1408,13 +1287,12 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		// Round the per-frame size down to a BC7 block so every frame keeps its normalized UVs.
 		constexpr int32 BC7BlockSize = 4;
 		const int32 FrameSize = AlignDown(PRTShadow::AtlasMaxDimension / GridSize, BC7BlockSize);
-		FFoliageBakerTextureAssetParams TextureParams;
-		TextureParams.OutputFolderName = Settings.TextureOutputFolderName;
-		TextureParams.OutputPackagePathOverride = PreflightResult.OutputFolders.TexturePackagePath;
-		TextureParams.AssetNamePrefix = Settings.TextureNamePrefix;
-		TextureParams.AssetNameSuffix = PRTShadowTextureSuffix;
-		TextureParams.ExistingAssetPolicy = PreflightResult.ExistingAssetDecision.ExistingAssetPolicy;
-		TextureParams.AssetNameVersion = PreflightResult.ExistingAssetDecision.AssetNameVersion;
+		FFoliageBakerTextureAssetParams TextureParams =
+			UE::FoliageBaker::ProxyAssets::MakeTextureAssetParams(
+				Settings,
+				PreflightResult.OutputFolders,
+				PreflightResult.ExistingAssetDecision,
+				Settings.PRTShadowTextureSuffix);
 		TextureParams.Width = FrameSize * GridSize;
 		TextureParams.Height = TextureParams.Width;
 		Result.PRTShadowTexture = PRTShadow::CreateAtlasTextureAsset(
@@ -1422,52 +1300,25 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			SourceSize, BakeData.TileInfos, Error);
 		if (!Result.PRTShadowTexture)
 		{
-			Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
+			Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 			return Result;
 		}
 	}
 
-	FFoliageBakerMaterialInstanceAssetParams MaterialParams;
+	FFoliageBakerMaterialInstanceAssetParams MaterialParams =
+		UE::FoliageBaker::ProxyAssets::MakeMaterialInstanceAssetParams(
+			Settings,
+			PreflightResult.OutputFolders,
+			PreflightResult.ExistingAssetDecision);
 	MaterialParams.PRTShadowTexture.Emplace(Result.PRTShadowTexture);
-	MaterialParams.OutputFolderName = Settings.MaterialOutputFolderName;
-	MaterialParams.OutputPackagePathOverride =
-		PreflightResult.OutputFolders.MaterialPackagePath;
-	MaterialParams.AssetNamePrefix = Settings.MaterialInstanceNamePrefix;
-	MaterialParams.AssetNameSuffix = Settings.MaterialInstanceNameSuffix;
-	MaterialParams.ExistingAssetPolicy =
-		PreflightResult.ExistingAssetDecision.ExistingAssetPolicy;
-	MaterialParams.AssetNameVersion =
-		PreflightResult.ExistingAssetDecision.AssetNameVersion;
-	MaterialParams.ColorAtlasTextureParameterName = Settings.BaseColorAlphaMaskTextureParameterName;
-	MaterialParams.NormalAtlasTextureParameterName = Settings.NormalMaskDepthTextureParameterName;
-	MaterialParams.MixTextureParameterName = Settings.MixTextureParameterName;
-	MaterialParams.OwnedScalarParameterNames = {
-		Settings.LeafRoughnessParameterName,
-		Settings.LeafSpecularParameterName,
-		Settings.TrunkRoughnessParameterName,
-		Settings.TrunkSpecularParameterName
-	};
-	if (!Settings.bBakeMix)
+	if (!UE::FoliageBaker::MaterialResolver::ResolveTrunkLeafMaterialScalarParameters(
+			BakeData.Stats.MaterialAverages,
+			UE::FoliageBaker::ProxyAssets::GetTrunkLeafParameterNames(Settings),
+			MaterialParams.ScalarParameterValues,
+			Error))
 	{
-		const UE::FoliageBaker::MaterialResolver::FTrunkLeafMaterialParameterNames
-			ParameterNames = {
-				Settings.LeafRoughnessParameterName,
-				Settings.LeafSpecularParameterName,
-				Settings.TrunkRoughnessParameterName,
-				Settings.TrunkSpecularParameterName,
-			};
-		if (!UE::FoliageBaker::MaterialResolver::ResolveTrunkLeafMaterialScalarParameters(
-				BakeData.Stats.MaterialAverages,
-				ParameterNames,
-				MaterialParams.ScalarParameterValues,
-				Error))
-		{
-			Result.Report = FString::Printf(
-				TEXT("%s\n  failed: %s"),
-				*SourceStaticMesh.GetName(),
-				*Error);
-			return Result;
-		}
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
+		return Result;
 	}
 	const float FrameGridSize = static_cast<float>(
 		FMath::Clamp(Settings.FrameGridSize, 3, 8));
@@ -1503,11 +1354,10 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		MaterialTemplate,
 		Result.BaseColorAlphaMaskTexture,
 		Result.NormalMaskDepthTexture,
-		Result.MixTexture,
 		Error);
 	if (!Result.MaterialInstance)
 	{
-		Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 		return Result;
 	}
 
@@ -1522,7 +1372,6 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		MeshParams.AssetNameVersion =
 			PreflightResult.ExistingAssetDecision.AssetNameVersion;
 		MeshParams.DesiredUVChannelCount = 1;
-		MeshParams.MaterialSlotName = TEXT("ImpostorProxy");
 		MeshParams.bRecomputeNormals = true;
 		MeshParams.bRecomputeTangents = true;
 		MeshParams.BaseLODModel = 0;
@@ -1535,7 +1384,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			Error);
 		if (!Result.ProxyMesh)
 		{
-			Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
+			Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 			return Result;
 		}
 		Result.ProxyMesh->SetNegativeBoundsExtension(FVector::ZeroVector);
@@ -1571,7 +1420,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 				InstalledLODIndex,
 				Error))
 		{
-			Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *SourceStaticMesh.GetName(), *Error);
+			Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 			return Result;
 		}
 		Result.ProxyMesh.Reset(&SourceStaticMesh);
@@ -1587,7 +1436,6 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 	}
 	AppendCreatedAsset(Result.BaseColorAlphaMaskTexture, Result.CreatedAssets);
 	AppendCreatedAsset(Result.NormalMaskDepthTexture, Result.CreatedAssets);
-	AppendCreatedAsset(Result.MixTexture, Result.CreatedAssets);
 	AppendCreatedAsset(Result.PRTShadowTexture, Result.CreatedAssets);
 	AppendCreatedAsset(Result.MaterialInstance, Result.CreatedAssets);
 	const int32 AtlasPixelCount = BakeData.Stats.AtlasWidth * BakeData.Stats.AtlasHeight;
@@ -1615,51 +1463,100 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		: FString::Printf(
 			TEXT("manual atlas resolution, actual=%.2f texels/m"),
 			ActualTexelsPerMeter);
-	const UE::FoliageBaker::MaterialResolver::FTrunkLeafMaterialParameterNames
-		MaterialScalarParameterNames = {
-			Settings.LeafRoughnessParameterName,
-			Settings.LeafSpecularParameterName,
-			Settings.TrunkRoughnessParameterName,
-			Settings.TrunkSpecularParameterName,
-		};
 	const FString MaterialScalarDetails =
 		UE::FoliageBaker::MaterialResolver::BuildTrunkLeafMaterialAveragesReport(
-			!Settings.bBakeMix,
 			BakeData.Stats.MaterialAverages,
-			MaterialScalarParameterNames);
-	Result.Report = FString::Printf(
-		TEXT("%s\n  Impostor bake succeeded\n  source LOD: %d\n  source WPO: material shader GPU Time/RealTime=0, evaluated vertices=%d, non-finite culled triangles=%d, maximum displacement=%.3f cm\n  source bake static switches: %s\n  coverage: %s\n  sampling grid: %dx%d octahedral directions (%d views)\n  atlas: %dx%d, tile=%d\n  resolution: %s\n  projection: fixed-frame WPO vertex sphere for continuous runtime views, %d px capture guard\n  channels: ColorOpacity RGB + AlphaMask A, NormalMask octahedral object/local Normal RG + trunk 0.5/leaf 1 Mask B + Depth A (near 1, far 0, empty 0.5)%s\n  material scalar averages: %s\n  resolve: shared masked RDG depth per frame; BaseColor, Normal, material properties and Source Triangle ID come from the same winning fragment\n  bounds center: (%.3f, %.3f, %.3f), source sphere radius: %.3f cm, shared capture half extent: %.3f cm\n  texel area-density scale versus unguarded WPO sphere: %.3fx\n  proxy: XY cutout with center + 8 full-resolution conservative support vertices, up to %.0f px cutout guard, +Z facing, source asset Pivot preserved\n  painted pixels: %d/%d (%.2f%%), rasterized triangle references: %d, masked triangle references: %d, depth-correct tiles: %d\n  source WPO uses the same material shader path for capture and formal bake\n  collision: off, lightmap UV: off, distance fields: on\n  material instance: %s"),
-		*SourceStaticMesh.GetName(),
-		Settings.SourceLODIndex,
-		BakeData.WorldPositionOffsetStats.EvaluatedVertexCount,
-		BakeData.WorldPositionOffsetStats.NonFiniteCulledTriangleCount,
-		BakeData.WorldPositionOffsetStats.MaximumDisplacement,
-		*BakeData.BakeMaterialOverrides.BuildReportDetails(),
-		Settings.Coverage == EFoliageBakerImpostorCoverage::FullSphere ? TEXT("full sphere") : TEXT("upper hemisphere"),
-		FMath::Clamp(Settings.FrameGridSize, 3, 8),
-		FMath::Clamp(Settings.FrameGridSize, 3, 8),
-		BakeData.Stats.ViewCount,
-		BakeData.Stats.AtlasWidth,
-		BakeData.Stats.AtlasHeight,
-		BakeData.Stats.TileResolution,
-		*ResolutionDetails,
-		ImpostorProjectionGuardPixels,
-		Settings.bBakeMix ? TEXT(", Mix RGBA enabled") : TEXT(""),
-		*MaterialScalarDetails,
-		BakeData.SourceBounds.Origin.X,
-		BakeData.SourceBounds.Origin.Y,
-		BakeData.SourceBounds.Origin.Z,
-		BakeData.SourceBounds.SphereRadius,
-		BakeData.SharedCaptureHalfExtent,
-		TexelAreaDensityScale,
-		ImpostorCutoutGuardPixels,
-		BakeData.Stats.PaintedPixels,
-		AtlasPixelCount,
-		PaintedPixelPercent,
-		BakeData.Stats.RasterizedTriangleReferences,
-		BakeData.Stats.MaskedTriangleReferences,
-		BakeData.Stats.DepthCorrectTileCount,
-		*Result.MaterialInstance->GetPathName());
+			UE::FoliageBaker::ProxyAssets::GetTrunkLeafParameterNames(Settings));
+	FFoliageBakerBakeReport SuccessReport(SourceStaticMesh.GetName());
+	SuccessReport.AddLine(
+		TEXT("Impostor bake succeeded"));
+	SuccessReport.Add(
+		TEXT("source LOD"),
+		FString::Printf(
+			TEXT("%d"),
+			Settings.SourceLODIndex));
+	SuccessReport.Add(
+		TEXT("source WPO"),
+		FString::Printf(
+			TEXT("material shader GPU Time/RealTime=0, evaluated vertices=%d, non-finite culled triangles=%d, maximum displacement=%.3f cm"),
+			BakeData.WorldPositionOffsetStats.EvaluatedVertexCount,
+			BakeData.WorldPositionOffsetStats.NonFiniteCulledTriangleCount,
+			BakeData.WorldPositionOffsetStats.MaximumDisplacement));
+	SuccessReport.Add(
+		TEXT("source bake static switches"),
+		BakeData.BakeMaterialOverrides.BuildReportDetails());
+	SuccessReport.Add(
+		TEXT("coverage"),
+		Settings.Coverage == EFoliageBakerImpostorCoverage::FullSphere ? TEXT("full sphere") : TEXT("upper hemisphere"));
+	SuccessReport.Add(
+		TEXT("sampling grid"),
+		FString::Printf(
+			TEXT("%dx%d octahedral directions (%d views)"),
+			FMath::Clamp(Settings.FrameGridSize, 3, 8),
+			FMath::Clamp(Settings.FrameGridSize, 3, 8),
+			BakeData.Stats.ViewCount));
+	SuccessReport.Add(
+		TEXT("atlas"),
+		FString::Printf(
+			TEXT("%dx%d, tile=%d"),
+			BakeData.Stats.AtlasWidth,
+			BakeData.Stats.AtlasHeight,
+			BakeData.Stats.TileResolution));
+	SuccessReport.Add(
+		TEXT("resolution"),
+		ResolutionDetails);
+	SuccessReport.Add(
+		TEXT("projection"),
+		FString::Printf(
+			TEXT("fixed-frame WPO vertex sphere for continuous runtime views, %d px capture guard"),
+			ImpostorProjectionGuardPixels));
+	SuccessReport.Add(
+		TEXT("channels"),
+		TEXT("ColorOpacity RGB + AlphaMask A, NormalMask octahedral object/local Normal RG + trunk 0.5/leaf 1 Mask B + Depth A (near 1, far 0, empty 0.5)"));
+	SuccessReport.Add(
+		TEXT("material scalar averages"),
+		MaterialScalarDetails);
+	SuccessReport.Add(
+		TEXT("resolve"),
+		TEXT("shared masked RDG depth per frame; BaseColor, Normal, material properties and Source Triangle ID come from the same winning fragment"));
+	SuccessReport.Add(
+		TEXT("bounds center"),
+		FString::Printf(
+			TEXT("(%.3f, %.3f, %.3f), source sphere radius: %.3f cm, shared capture half extent: %.3f cm"),
+			BakeData.SourceBounds.Origin.X,
+			BakeData.SourceBounds.Origin.Y,
+			BakeData.SourceBounds.Origin.Z,
+			BakeData.SourceBounds.SphereRadius,
+			BakeData.SharedCaptureHalfExtent));
+	SuccessReport.Add(
+		TEXT("texel area-density scale versus unguarded WPO sphere"),
+		FString::Printf(
+			TEXT("%.3fx"),
+			TexelAreaDensityScale));
+	SuccessReport.Add(
+		TEXT("proxy"),
+		FString::Printf(
+			TEXT("XY cutout with center + 8 full-resolution conservative support vertices, up to %.0f px cutout guard, +Z facing, source asset Pivot preserved"),
+			ImpostorCutoutGuardPixels));
+	SuccessReport.Add(
+		TEXT("painted pixels"),
+		FString::Printf(
+			TEXT("%d/%d (%.2f%%), rasterized triangle references: %d, masked triangle references: %d, depth-correct tiles: %d"),
+			BakeData.Stats.PaintedPixels,
+			AtlasPixelCount,
+			PaintedPixelPercent,
+			BakeData.Stats.RasterizedTriangleReferences,
+			BakeData.Stats.MaskedTriangleReferences,
+			BakeData.Stats.DepthCorrectTileCount));
+	SuccessReport.AddLine(
+		TEXT("source WPO uses the same material shader path for capture and formal bake"));
+	SuccessReport.Add(
+		TEXT("collision"),
+		TEXT("off, lightmap UV: off, distance fields: on"));
+	SuccessReport.Add(
+		TEXT("material instance"),
+		Result.MaterialInstance->GetPathName());
+	Result.Report = SuccessReport.ToString();
 	if (Result.PRTShadowTexture)
 	{
 		Result.Report += FString::Printf(TEXT("\n  PRTShadowTex: %s"), *Result.PRTShadowTexture->GetPathName());

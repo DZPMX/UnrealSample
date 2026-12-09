@@ -1,5 +1,6 @@
 #include "FoliageBakerProxyPreflight.h"
 
+#include "FoliageBakerProxyBakeSettings.h"
 #include "FoliageBakerSourceMesh.h"
 #include "Engine/StaticMesh.h"
 
@@ -71,10 +72,58 @@ namespace
 	}
 }
 
+FFoliageBakerProxyPreflightRequest FFoliageBakerProxyPreflight::MakeRequest(
+	const UFoliageBakerProxyBakeSettings& Settings,
+	const FFoliageBakerSourceLODAssetParams& SourceLODAssetParams,
+	const FString& SeparateMeshAssetSuffix,
+	const TOptional<FString>& PRTShadowTextureSuffix)
+{
+	FFoliageBakerProxyPreflightRequest Request;
+	Request.SourceLODAssetParams = SourceLODAssetParams;
+	Request.SeparateMeshAssetSuffix = SeparateMeshAssetSuffix;
+	Request.bPlaceGeneratedAssetsNearReplacedLODAssets =
+		Settings.bPlaceGeneratedAssetsNearReplacedLODAssets;
+	if (Settings.bBakeBaseColorAlphaMask)
+	{
+		Request.GeneratedAssets.Add({
+			TEXT("Base Color / Alpha Mask"),
+			Settings.TextureOutputFolderName,
+			Settings.TextureNamePrefix,
+			Settings.BaseColorAlphaMaskTextureSuffix,
+			EFoliageBakerGeneratedAssetLocation::Texture});
+	}
+	if (Settings.bBakeNormalMaskDepth)
+	{
+		Request.GeneratedAssets.Add({
+			TEXT("Normal / Mask / Depth"),
+			Settings.TextureOutputFolderName,
+			Settings.TextureNamePrefix,
+			Settings.NormalMaskDepthTextureSuffix,
+			EFoliageBakerGeneratedAssetLocation::Texture});
+	}
+	if (PRTShadowTextureSuffix.IsSet())
+	{
+		Request.GeneratedAssets.Add({
+			TEXT("PRTShadowTex"),
+			Settings.TextureOutputFolderName,
+			Settings.TextureNamePrefix,
+			PRTShadowTextureSuffix.GetValue(),
+			EFoliageBakerGeneratedAssetLocation::Texture});
+	}
+	Request.GeneratedAssets.Add({
+		TEXT("Material Instance"),
+		Settings.MaterialOutputFolderName,
+		Settings.MaterialInstanceNamePrefix,
+		Settings.MaterialInstanceNameSuffix,
+		EFoliageBakerGeneratedAssetLocation::Material});
+	return Request;
+}
+
 EFoliageBakerProxyPreflightStatus FFoliageBakerProxyPreflight::Run(
 	const UStaticMesh& SourceStaticMesh,
 	const FFoliageBakerProxyPreflightRequest& Request,
-	const FFoliageBakerMeshOutputSelector& MeshOutputSelector,
+	const int32 RemainingMeshCount,
+	FFoliageBakerBatchOutputChoices& InOutBatchChoices,
 	FFoliageBakerProxyPreflightResult& OutResult,
 	FString& OutError)
 {
@@ -88,16 +137,13 @@ EFoliageBakerProxyPreflightStatus FFoliageBakerProxyPreflight::Run(
 	{
 		return EFoliageBakerProxyPreflightStatus::Failed;
 	}
-	if (!MeshOutputSelector.IsBound())
-	{
-		OutError = TEXT("Mesh output selector is not bound.");
-		return EFoliageBakerProxyPreflightStatus::Failed;
-	}
 
 	const TOptional<FFoliageBakerMeshOutputSelection> MeshOutputSelection =
-		MeshOutputSelector.Execute(
+		FFoliageBakerMeshOutputDialog::SelectForMesh(
 			SourceStaticMesh,
-			SourceLODIndex);
+			SourceLODIndex,
+			RemainingMeshCount,
+			InOutBatchChoices.MeshOutput);
 	if (!MeshOutputSelection.IsSet())
 	{
 		return EFoliageBakerProxyPreflightStatus::Cancelled;
@@ -109,8 +155,6 @@ EFoliageBakerProxyPreflightStatus FFoliageBakerProxyPreflight::Run(
 		OutResult.MeshOutputSelection.OutputMode;
 	OutResult.SourceLODAssetParams.RequestedReplaceLODIndex =
 		OutResult.MeshOutputSelection.ReplaceLODIndex;
-	OutResult.SourceLODAssetParams.RequestedInsertAfterLODIndex =
-		OutResult.MeshOutputSelection.InsertAfterLODIndex;
 	OutResult.SeparateMeshAssetSuffix = Request.SeparateMeshAssetSuffix;
 	if (OutResult.MeshOutputSelection.OutputMode
 			!= EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset
@@ -145,6 +189,8 @@ EFoliageBakerProxyPreflightStatus FFoliageBakerProxyPreflight::Run(
 	const TOptional<FFoliageBakerExistingAssetDecision> ExistingAssetDecision =
 		FFoliageBakerExistingAssetDialog::OpenIfNeeded(
 			GeneratedAssets,
+			RemainingMeshCount,
+			InOutBatchChoices.ExistingAssetPolicy,
 			OutError);
 	if (!ExistingAssetDecision.IsSet())
 	{

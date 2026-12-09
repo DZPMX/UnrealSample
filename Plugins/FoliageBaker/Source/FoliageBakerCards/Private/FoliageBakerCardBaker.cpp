@@ -1,6 +1,7 @@
 #include "FoliageBakerCardBaker.h"
 
 #include "FoliageBakerAssetBuilder.h"
+#include "FoliageBakerBakeReport.h"
 #include "FoliageBakerAtlasTools.h"
 #include "FoliageBakerCardAtlas.h"
 #include "FoliageBakerCardGeometry.h"
@@ -9,6 +10,7 @@
 #include "FoliageBakerPlaneCover.h"
 #include "FoliageBakerPRTShadow.h"
 #include "FoliageBakerProjectedAtlasBake.h"
+#include "FoliageBakerProxyAssets.h"
 #include "FoliageBakerProxyPreflight.h"
 #include "FoliageBakerProxyGeometry.h"
 #include "FoliageBakerSourceMesh.h"
@@ -30,49 +32,31 @@ namespace
 	namespace PRTShadow = UE::FoliageBaker::PRTShadow;
 	namespace MultiBillboardLayout = UE::FoliageBaker::Cards::MultiBillboardLayout;
 
-	bool UsesDoublePlanesTwoViewsBillboard(
-		const FFoliageBakerCardBakeRequest& Request)
-	{
-		return Request.Mode == EFoliageBakerCardMode::Billboard
-			&& Request.BillboardMode == EFoliageBakerBillboardMode::DoublePlanes;
-	}
-
 	bool UsesSinglePlaneTwoViewsBillboard(
-		const FFoliageBakerCardBakeRequest& Request)
+		const UFoliageBakerCardsSettings& Request)
 	{
 		return Request.Mode == EFoliageBakerCardMode::Billboard
 			&& Request.BillboardMode
 				== EFoliageBakerBillboardMode::SinglePlaneTwoViews;
 	}
 
-	bool UsesTwoViewBillboard(const FFoliageBakerCardBakeRequest& Request)
-	{
-		return UsesSinglePlaneTwoViewsBillboard(Request)
-			|| UsesDoublePlanesTwoViewsBillboard(Request);
-	}
-
-	bool UsesSeparateOneSidedCrossFaces(const FFoliageBakerCardBakeRequest& Request)
-	{
-		return Request.Mode == EFoliageBakerCardMode::CrossCards
-			&& Request.CrossCardFaceMode == EFoliageBakerCrossCardFaceMode::SeparateOneSidedFaces;
-	}
-
-	bool UsesMultiBillboard(const FFoliageBakerCardBakeRequest& Request)
+	bool UsesMultiBillboard(const UFoliageBakerCardsSettings& Request)
 	{
 		return Request.Mode == EFoliageBakerCardMode::MultiBillboard;
 	}
 
-	int32 GetDesiredCardUVChannelCount(const FFoliageBakerCardBakeRequest& Request)
+	int32 GetDesiredCardUVChannelCount(const UFoliageBakerCardsSettings& Request)
 	{
-		if (UsesTwoViewBillboard(Request) || UsesMultiBillboard(Request))
+		if (UsesSinglePlaneTwoViewsBillboard(Request) || UsesMultiBillboard(Request))
 		{
 			return 3;
 		}
-		return UsesSeparateOneSidedCrossFaces(Request) ? 1 : 2;
+		// Cross Cards emit one one-sided quad per baked side, each with its own tile in UV0.
+		return Request.Mode == EFoliageBakerCardMode::CrossCards ? 1 : 2;
 	}
 
 	FString GetCardMeshAssetSuffix(
-		const FFoliageBakerCardBakeRequest& Request)
+		const UFoliageBakerCardsSettings& Request)
 	{
 		if (Request.Mode == EFoliageBakerCardMode::CrossCards)
 		{
@@ -86,18 +70,16 @@ namespace
 		{
 			return TEXT("_SinglePlaneTwoViews");
 		}
-		return UsesDoublePlanesTwoViewsBillboard(Request)
-			? TEXT("_DoubleBillboard")
-			: TEXT("_Billboard");
+		return TEXT("_Billboard");
 	}
 
 	UE::FoliageBaker::PlaneCover::FPlaneProxySettings BuildSettingsForMesh(
 		const TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>& SourceTriangles,
-		const FFoliageBakerCardBakeRequest& Request)
+		const UFoliageBakerCardsSettings& Request)
 	{
 		UE::FoliageBaker::PlaneCover::FPlaneProxySettings Settings;
 		const int32 ClampedTextureResolution = FMath::Clamp(
-			Request.TextureResolution,
+			Request.TextureAtlasResolution,
 			UE::FoliageBaker::TextureResolution::MinimumSupportedAtlasResolution,
 			UE::FoliageBaker::TextureResolution::MaximumSupportedAtlasResolution);
 		Settings.TextureResolutionMode = Request.TextureResolutionMode;
@@ -110,7 +92,7 @@ namespace
 		Settings.DoubleSidedBakeMode = Request.Mode == EFoliageBakerCardMode::CrossCards
 			? UE::FoliageBaker::PlaneCover::EDoubleSidedBakeMode::AllPlanes
 			: UE::FoliageBaker::PlaneCover::EDoubleSidedBakeMode::Off;
-		Settings.bEmitBackFaceGeometry = UsesSeparateOneSidedCrossFaces(Request);
+		Settings.bEmitBackFaceGeometry = Request.Mode == EFoliageBakerCardMode::CrossCards;
 		Settings.AtlasVConvention = UE::FoliageBaker::PlaneCover::EAtlasVConvention::GeometryMinVToTextureMaxV;
 		Settings.TrunkCardAtlasScale = 1.0;
 		FBoxSphereBounds SourceBounds(ForceInitToZero);
@@ -169,141 +151,8 @@ namespace
 		Policy.bConvertNormalsToCaptureFrame = bConvertNormalsToCaptureFrame;
 		Policy.DiagnosticName = TEXT("Card atlas");
 		Policy.MaterialAlphaPolicyDetails =
-			TEXT("\n    card BaseColor/source-triangle-id/normal/Mix=per-tile source masked shader with shared GPU depth; all materials compete in one depth buffer; no CPU material-property fallback");
+			TEXT("\n    card BaseColor/source-triangle-id/normal=per-tile source masked shader with shared GPU depth; all materials compete in one depth buffer; no CPU material-property fallback");
 		return Policy;
-	}
-
-	FFoliageBakerPlaneAtlasTextureAssetParams
-	MakeCardAtlasTextureAssetRequest(
-		const FFoliageBakerCardBakeRequest& EditorSettings,
-		const FString& OutputPackagePathOverride,
-		const FString& AssetNameSuffix,
-		const FFoliageBakerExistingAssetDecision& AssetDecision)
-	{
-		FFoliageBakerPlaneAtlasTextureAssetParams Request;
-		Request.OutputFolderName = EditorSettings.TextureOutputFolderName;
-		Request.OutputPackagePathOverride = OutputPackagePathOverride;
-		Request.AssetNamePrefix = EditorSettings.TextureNamePrefix;
-		Request.AssetNameSuffix = AssetNameSuffix;
-		Request.ExistingAssetPolicy = AssetDecision.ExistingAssetPolicy;
-		Request.AssetNameVersion = AssetDecision.AssetNameVersion;
-		Request.CompressionSettings = TC_BC7;
-		return Request;
-	}
-
-	TStrongObjectPtr<UTexture2D> CreateAtlasTextureAsset(
-		const UStaticMesh& SourceStaticMesh,
-		FFoliageBakerAssetTransaction& AssetTransaction,
-		const FFoliageBakerCardBakeRequest& EditorSettings,
-		const FString& OutputPackagePathOverride,
-		const FFoliageBakerExistingAssetDecision& AssetDecision,
-		const TArray<FColor>& Pixels,
-		const FAtlasBakeStats& AtlasStats,
-		const TArray<UE::FoliageBaker::PlaneCover::FPlaneProxyPlaneInfo>& PlaneInfos,
-		FString& OutError)
-	{
-		FFoliageBakerPlaneAtlasTextureAssetParams Request =
-			MakeCardAtlasTextureAssetRequest(
-				EditorSettings,
-				OutputPackagePathOverride,
-				EditorSettings.BaseColorAlphaMaskTextureSuffix,
-				AssetDecision);
-		Request.LODGroup = TEXTUREGROUP_World;
-		Request.bSRGB = true;
-		Request.AlphaMaskMipCoverageThreshold =
-			EditorSettings.bPreserveAlphaMaskValues
-				? EditorSettings.MipMaskCoverageThreshold
-				: 0.0f;
-		return FFoliageBakerAssetBuilder::CreatePlaneAtlasTextureAsset(
-			SourceStaticMesh,
-			AssetTransaction,
-			Request,
-			Pixels,
-			AtlasStats.Width,
-			AtlasStats.Height,
-			PlaneInfos,
-			OutError);
-	}
-
-	TStrongObjectPtr<UTexture2D> CreateNormalAtlasTextureAsset(
-		const UStaticMesh& SourceStaticMesh,
-		FFoliageBakerAssetTransaction& AssetTransaction,
-		const FFoliageBakerCardBakeRequest& EditorSettings,
-		const FString& OutputPackagePathOverride,
-		const FFoliageBakerExistingAssetDecision& AssetDecision,
-		const TArray<FColor>& Pixels,
-		const FAtlasBakeStats& AtlasStats,
-		const TArray<UE::FoliageBaker::PlaneCover::FPlaneProxyPlaneInfo>& PlaneInfos,
-		FString& OutError)
-	{
-		FFoliageBakerPlaneAtlasTextureAssetParams Request =
-			MakeCardAtlasTextureAssetRequest(
-				EditorSettings,
-				OutputPackagePathOverride,
-				EditorSettings.NormalMaskDepthTextureSuffix,
-				AssetDecision);
-		Request.MipBackgroundColor = FColor(128, 128, 0, 128);
-		Request.LODGroup = TEXTUREGROUP_WorldNormalMap;
-		Request.bSRGB = false;
-		Request.EmptyPixelsError = TEXT("No normal atlas pixels were generated.");
-		return FFoliageBakerAssetBuilder::CreatePlaneAtlasTextureAsset(
-			SourceStaticMesh,
-			AssetTransaction,
-			Request,
-			Pixels,
-			AtlasStats.Width,
-			AtlasStats.Height,
-			PlaneInfos,
-			OutError);
-	}
-
-	TStrongObjectPtr<UTexture2D> CreateMixAtlasTextureAsset(
-		const UStaticMesh& SourceStaticMesh,
-		FFoliageBakerAssetTransaction& AssetTransaction,
-		const FFoliageBakerCardBakeRequest& EditorSettings,
-		const FString& OutputPackagePathOverride,
-		const FFoliageBakerExistingAssetDecision& AssetDecision,
-		const TArray<FColor>& Pixels,
-		const FAtlasBakeStats& AtlasStats,
-		const TArray<UE::FoliageBaker::PlaneCover::FPlaneProxyPlaneInfo>& PlaneInfos,
-		FString& OutError)
-	{
-		FFoliageBakerPlaneAtlasTextureAssetParams Request =
-			MakeCardAtlasTextureAssetRequest(
-				EditorSettings,
-				OutputPackagePathOverride,
-				EditorSettings.MixTextureSuffix,
-				AssetDecision);
-		Request.MipBackgroundColor = FColor(255, 128, 0, 0);
-		Request.LODGroup = TEXTUREGROUP_WorldSpecular;
-		Request.bSRGB = false;
-		Request.bFillMipPaddingAlpha = true;
-		Request.EmptyPixelsError = TEXT("No mix atlas pixels were generated.");
-		return FFoliageBakerAssetBuilder::CreatePlaneAtlasTextureAsset(
-			SourceStaticMesh,
-			AssetTransaction,
-			Request,
-			Pixels,
-			AtlasStats.Width,
-			AtlasStats.Height,
-			PlaneInfos,
-			OutError);
-	}
-
-	const TCHAR* GetMeshOutputModeText(const EFoliageBakerMeshAssetOutputMode OutputMode)
-	{
-		switch (OutputMode)
-		{
-		case EFoliageBakerMeshAssetOutputMode::AddToSourceMeshLOD:
-			return TEXT("added to source mesh LODs");
-		case EFoliageBakerMeshAssetOutputMode::InsertIntoSourceMeshLOD:
-			return TEXT("inserted source mesh LOD");
-		case EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD:
-			return TEXT("replaced source mesh LOD");
-		case EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset:
-		default:
-			return TEXT("separate mesh asset");
-		}
 	}
 
 	struct FProxyPlaneCoverBuildData : FFoliageBakerSourceMeshData
@@ -334,7 +183,6 @@ namespace
 		FAtlasOutputSelection OutputSelection;
 		TArray<FColor> AtlasPixels;
 		TArray<FColor> NormalAtlasPixels;
-		TArray<FColor> MixAtlasPixels;
 		TArray<FColor> PRTShadowPixels;
 		FAtlasBakeStats AtlasStats;
 	};
@@ -352,7 +200,6 @@ namespace
 	{
 		TStrongObjectPtr<UTexture2D> AtlasTexture;
 		TStrongObjectPtr<UTexture2D> NormalAtlasTexture;
-		TStrongObjectPtr<UTexture2D> MixAtlasTexture;
 		TStrongObjectPtr<UTexture2D> PRTShadowTexture;
 		TStrongObjectPtr<UMaterialInstanceConstant> Material;
 	};
@@ -394,14 +241,12 @@ namespace
 	struct FProxyAssetBuildResult
 	{
 		bool bSucceeded = false;
-		bool bCancelled = false;
 		FString Report;
 		TStrongObjectPtr<UStaticMesh> ProxyMesh;
 		EFoliageBakerMeshAssetOutputMode MeshOutputMode = EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset;
 		int32 SourceMeshLODIndex = INDEX_NONE;
 		TStrongObjectPtr<UTexture2D> AtlasTexture;
 		TStrongObjectPtr<UTexture2D> NormalAtlasTexture;
-		TStrongObjectPtr<UTexture2D> MixAtlasTexture;
 		TStrongObjectPtr<UTexture2D> PRTShadowTexture;
 		TStrongObjectPtr<UMaterialInstanceConstant> Material;
 	};
@@ -409,28 +254,17 @@ namespace
 	FProxyAssetBuildResult MakeProxyBuildFailure(const UStaticMesh& StaticMesh, const FString& Error)
 	{
 		FProxyAssetBuildResult Result;
-		Result.Report = FString::Printf(TEXT("%s\n  failed: %s"), *StaticMesh.GetName(), *Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
 		UE_LOG(LogFoliageBakerCards, Warning, TEXT("%s"), *Result.Report);
 		return Result;
 	}
 
-	FProxyAssetBuildResult MakeProxyBuildCancelled(const UStaticMesh& StaticMesh)
-	{
-		FProxyAssetBuildResult Result;
-		Result.bCancelled = true;
-		Result.Report = FString::Printf(
-			TEXT("%s\n  cancelled: asset output was not confirmed and no bake work was started."),
-			*StaticMesh.GetName());
-		return Result;
-	}
-
-	FAtlasOutputSelection BuildAtlasOutputSelection(const FFoliageBakerCardBakeRequest& Settings)
+	FAtlasOutputSelection BuildAtlasOutputSelection(const UFoliageBakerCardsSettings& Settings)
 	{
 		FAtlasOutputSelection Selection;
 		Selection.bColorAtlas = Settings.bBakeBaseColorAlphaMask;
 		Selection.bNormalAtlas = Settings.bBakeNormalMaskDepth;
-		Selection.bMix = Settings.bBakeMix;
-		Selection.bMaterialScalarAverages = !Settings.bBakeMix;
+		Selection.bMaterialScalarAverages = true;
 		return Selection;
 	}
 
@@ -452,7 +286,7 @@ namespace
 	}
 
 	FFoliageBakerSourceLODAssetParams BuildSourceLODAssetParams(
-		const FFoliageBakerCardBakeRequest& Request)
+		const UFoliageBakerCardsSettings& Request)
 	{
 		FFoliageBakerSourceLODAssetParams Params;
 		Params.SourceLODIndex = Request.SourceLODIndex;
@@ -463,68 +297,13 @@ namespace
 				? FName(TEXT("FoliageBaker.MultiBillboardLOD"))
 				: UsesSinglePlaneTwoViewsBillboard(Request)
 					? FName(TEXT("FoliageBaker.SinglePlaneTwoViewsBillboardLOD"))
-					: UsesDoublePlanesTwoViewsBillboard(Request)
-						? FName(TEXT("FoliageBaker.DoublePlanesBillboardLOD"))
-						: FName(TEXT("FoliageBaker.BillboardLOD"));
+					: FName(TEXT("FoliageBaker.BillboardLOD"));
 		return Params;
-	}
-
-	FFoliageBakerProxyPreflightRequest BuildCardPreflightRequest(
-		const FFoliageBakerCardBakeRequest& Settings)
-	{
-		FFoliageBakerProxyPreflightRequest Result;
-		Result.SourceLODAssetParams = BuildSourceLODAssetParams(Settings);
-		Result.SeparateMeshAssetSuffix = GetCardMeshAssetSuffix(Settings);
-		Result.bPlaceGeneratedAssetsNearReplacedLODAssets =
-			Settings.bPlaceGeneratedAssetsNearReplacedLODAssets;
-		if (Settings.bBakeBaseColorAlphaMask)
-		{
-			Result.GeneratedAssets.Add({
-				TEXT("Base Color / Alpha Mask"),
-				Settings.TextureOutputFolderName,
-				Settings.TextureNamePrefix,
-				Settings.BaseColorAlphaMaskTextureSuffix,
-				EFoliageBakerGeneratedAssetLocation::Texture});
-		}
-		if (Settings.bBakeNormalMaskDepth)
-		{
-			Result.GeneratedAssets.Add({
-				TEXT("Normal / Mask / Depth"),
-				Settings.TextureOutputFolderName,
-				Settings.TextureNamePrefix,
-				Settings.NormalMaskDepthTextureSuffix,
-				EFoliageBakerGeneratedAssetLocation::Texture});
-		}
-		if (Settings.bBakeMix)
-		{
-			Result.GeneratedAssets.Add({
-				TEXT("Mix"),
-				Settings.TextureOutputFolderName,
-				Settings.TextureNamePrefix,
-				Settings.MixTextureSuffix,
-				EFoliageBakerGeneratedAssetLocation::Texture});
-		}
-		if (Settings.bBakePRTShadowTex)
-		{
-			Result.GeneratedAssets.Add({
-				TEXT("PRTShadowTex"),
-				Settings.TextureOutputFolderName,
-				Settings.TextureNamePrefix,
-				Settings.PRTShadowTextureSuffix,
-				EFoliageBakerGeneratedAssetLocation::Texture});
-		}
-		Result.GeneratedAssets.Add({
-			TEXT("Material Instance"),
-			Settings.MaterialOutputFolderName,
-			Settings.MaterialInstanceNamePrefix,
-			Settings.MaterialInstanceNameSuffix,
-			EFoliageBakerGeneratedAssetLocation::Material});
-		return Result;
 	}
 
 	bool BuildProxyPlaneCoverData(
 		const UStaticMesh& StaticMesh,
-		const FFoliageBakerCardBakeRequest& EditorSettings,
+		const UFoliageBakerCardsSettings& EditorSettings,
 		FProxyPlaneCoverBuildData& OutData,
 		FString& OutError)
 	{
@@ -711,7 +490,7 @@ namespace
 		}
 
 		const int32 PlaneCount = EditorSettings.Mode == EFoliageBakerCardMode::Billboard
-			? (UsesTwoViewBillboard(EditorSettings) ? 2 : 1)
+			? (UsesSinglePlaneTwoViewsBillboard(EditorSettings) ? 2 : 1)
 			: FMath::Clamp(EditorSettings.CrossCardPlaneCount, 2, 5);
 		for (int32 PlaneIndex = 0; PlaneIndex < PlaneCount; ++PlaneIndex)
 		{
@@ -764,7 +543,7 @@ namespace
 
 	bool AppendReducedMultiBillboardTrunk(
 		const UStaticMesh& StaticMesh,
-		const FFoliageBakerCardBakeRequest& EditorSettings,
+		const UFoliageBakerCardsSettings& EditorSettings,
 		const FProxyPlaneCoverBuildData& CoverData,
 		UMaterialInterface& ProxyMaterial,
 		FProxyMeshBuildData& MeshData,
@@ -796,27 +575,8 @@ namespace
 		return true;
 	}
 
-	bool BuildDoublePlanesTwoViewsOutputMesh(
-		const FFoliageBakerCardBakeRequest& EditorSettings,
-		const UE::FoliageBaker::PlaneCover::FPlaneProxySettings& PlaneSettings,
-		FProxyMeshBuildData& MeshData,
-		FString& OutError)
-	{
-		if (!UsesDoublePlanesTwoViewsBillboard(EditorSettings))
-		{
-			return true;
-		}
-		return CardGeometry::BuildDoublePlanesTwoViewsOutput(
-			ResolveSingleCaptureNormal(EditorSettings.SingleCaptureAxis),
-			PlaneSettings,
-			MeshData,
-			MeshData.OutputMeshDescription,
-			MeshData.OutputStats,
-			OutError);
-	}
-
 	bool BuildSinglePlaneTwoViewsOutputMesh(
-		const FFoliageBakerCardBakeRequest& EditorSettings,
+		const UFoliageBakerCardsSettings& EditorSettings,
 		const UE::FoliageBaker::PlaneCover::FPlaneProxySettings& PlaneSettings,
 		FProxyMeshBuildData& MeshData,
 		FString& OutError)
@@ -834,7 +594,7 @@ namespace
 	}
 
 	bool BuildMultiBillboardOutputMesh(
-		const FFoliageBakerCardBakeRequest& EditorSettings,
+		const UFoliageBakerCardsSettings& EditorSettings,
 		const FProxyPlaneCoverBuildData& CoverData,
 		const TArray<int32>& PlaneGroupIndices,
 		const UE::FoliageBaker::PlaneCover::FPlaneProxySettings& PlaneSettings,
@@ -856,7 +616,7 @@ namespace
 	}
 
 	bool PrepareProxyCaptureGeometry(
-		const FFoliageBakerCardBakeRequest& EditorSettings,
+		const UFoliageBakerCardsSettings& EditorSettings,
 		const FProxyPlaneCoverBuildData& CoverData,
 		FProxyMeshBuildData& MeshData,
 		FString& OutError)
@@ -884,7 +644,7 @@ namespace
 			}
 		}
 
-		if (UsesTwoViewBillboard(EditorSettings)
+		if (UsesSinglePlaneTwoViewsBillboard(EditorSettings)
 			&& !UE::FoliageBaker::PlaneCover::ApplySharedPlaneProxyBoundsAndRebuildMeshDescription(
 				MeshData.PlaneInfos,
 				CoverData.Settings,
@@ -899,7 +659,7 @@ namespace
 
 	bool BakeProxyAtlasData(
 		const UStaticMesh& StaticMesh,
-		const FFoliageBakerCardBakeRequest& EditorSettings,
+		const UFoliageBakerCardsSettings& EditorSettings,
 		const FProxyPlaneCoverBuildData& CoverData,
 		FProxyMeshBuildData& MeshData,
 		FProxyAtlasBuildData& OutData,
@@ -908,7 +668,7 @@ namespace
 		OutData.OutputSelection = BuildAtlasOutputSelection(EditorSettings);
 		if (!OutData.OutputSelection.HasAnyOutput() && !EditorSettings.bBakePRTShadowTex)
 		{
-			OutError = TEXT("No atlas outputs selected. Enable BaseColor/AlphaMask, Normal/Mask/Depth, Mix, or PRTShadowTex.");
+			OutError = TEXT("No atlas outputs selected. Enable BaseColor/AlphaMask, Normal/Mask/Depth, or PRTShadowTex.");
 			return false;
 		}
 		const auto MakeAtlasInputs = [&StaticMesh, &CoverData, &MeshData]()
@@ -933,7 +693,6 @@ namespace
 			FAtlasOutputSelection CropOutputSelection;
 			CropOutputSelection.bColorAtlas = true;
 			CropOutputSelection.bNormalAtlas = false;
-			CropOutputSelection.bMix = false;
 
 			TArray<UE::FoliageBaker::PlaneCover::FPlaneProxyTileCrop> TileCrops;
 			if (CoverData.Settings.TextureResolutionMode
@@ -943,7 +702,7 @@ namespace
 				const UE::FoliageBaker::ProjectedAtlasBake::FPolicy CropPolicy =
 					BuildCardAtlasPolicy(
 						CropOutputSelection,
-						UsesTwoViewBillboard(EditorSettings));
+						UsesSinglePlaneTwoViewsBillboard(EditorSettings));
 				UE::FoliageBaker::ProjectedAtlasBake::FTargetDensityAlphaCropStats
 					TargetDensityCropStats;
 				if (!UE::FoliageBaker::ProjectedAtlasBake::BuildTargetDensityAlphaAwareTileCrops(
@@ -976,7 +735,7 @@ namespace
 				ProjectedAtlasBake::FResult CropResult;
 				if (!ProjectedAtlasBake::Bake(
 						MakeAtlasInputs(),
-						BuildCardAtlasPolicy(CropOutputSelection, UsesTwoViewBillboard(EditorSettings)),
+						BuildCardAtlasPolicy(CropOutputSelection, UsesSinglePlaneTwoViewsBillboard(EditorSettings)),
 						CropResult,
 						OutError))
 				{
@@ -992,7 +751,7 @@ namespace
 						AlphaCropThreshold,
 						TileCrops);
 			}
-			if (UsesTwoViewBillboard(EditorSettings))
+			if (UsesSinglePlaneTwoViewsBillboard(EditorSettings))
 			{
 				AlphaAwareCroppedPlaneCount =
 					CardAtlas::MergeTwoViewTileCrops(TileCrops);
@@ -1013,7 +772,7 @@ namespace
 					MeshData.MeshDescription,
 					MeshData.Stats,
 					OutError,
-					UsesTwoViewBillboard(EditorSettings)))
+					UsesSinglePlaneTwoViewsBillboard(EditorSettings)))
 				{
 					return false;
 				}
@@ -1021,7 +780,7 @@ namespace
 		}
 
 		ProjectedAtlasBake::FPolicy AtlasPolicy = BuildCardAtlasPolicy(
-			OutData.OutputSelection, UsesTwoViewBillboard(EditorSettings));
+			OutData.OutputSelection, UsesSinglePlaneTwoViewsBillboard(EditorSettings));
 		PRTShadow::FBaker ShadowBaker;
 		if (EditorSettings.bBakePRTShadowTex)
 		{
@@ -1043,7 +802,6 @@ namespace
 		}
 		OutData.AtlasPixels = MoveTemp(AtlasResult.ColorAtlasPixels);
 		OutData.NormalAtlasPixels = MoveTemp(AtlasResult.NormalPixels);
-		OutData.MixAtlasPixels = MoveTemp(AtlasResult.MixPixels);
 		OutData.PRTShadowPixels = MoveTemp(AtlasResult.PRTShadowPixels);
 		OutData.AtlasStats = MoveTemp(AtlasResult.Stats);
 		OutData.AtlasStats.AlphaAwareCroppedPlanes = AlphaAwareCroppedPlaneCount;
@@ -1054,7 +812,6 @@ namespace
 				MeshData,
 				OutData.AtlasPixels,
 				OutData.NormalAtlasPixels,
-				OutData.MixAtlasPixels,
 				OutData.PRTShadowPixels,
 				OutData.AtlasStats,
 				EditorSettings.bTrimUnusedAtlasSpace
@@ -1068,7 +825,7 @@ namespace
 	}
 
 	bool FinalizeProxyRuntimeGeometry(
-		const FFoliageBakerCardBakeRequest& EditorSettings,
+		const UFoliageBakerCardsSettings& EditorSettings,
 		const FProxyPlaneCoverBuildData& CoverData,
 		FProxyMeshBuildData& MeshData,
 		FString& OutError)
@@ -1076,14 +833,6 @@ namespace
 		MeshData.OutputMeshDescription = MeshData.MeshDescription;
 		MeshData.OutputStats = MeshData.Stats;
 		if (!BuildSinglePlaneTwoViewsOutputMesh(
-				EditorSettings,
-				CoverData.Settings,
-				MeshData,
-				OutError))
-		{
-			return false;
-		}
-		if (!BuildDoublePlanesTwoViewsOutputMesh(
 				EditorSettings,
 				CoverData.Settings,
 				MeshData,
@@ -1101,7 +850,7 @@ namespace
 	}
 
 	bool BuildProxyMaterialRecipe(
-		const FFoliageBakerCardBakeRequest& EditorSettings,
+		const UFoliageBakerCardsSettings& EditorSettings,
 		const FProxyPlaneCoverBuildData& CoverData,
 		const FProxyAtlasBuildData& AtlasData,
 		FProxyMaterialRecipe& OutRecipe,
@@ -1110,16 +859,10 @@ namespace
 		OutRecipe = FProxyMaterialRecipe();
 		if (AtlasData.OutputSelection.bMaterialScalarAverages)
 		{
-			const UE::FoliageBaker::MaterialResolver::FTrunkLeafMaterialParameterNames
-				ParameterNames = {
-					EditorSettings.LeafRoughnessParameterName,
-					EditorSettings.LeafSpecularParameterName,
-					EditorSettings.TrunkRoughnessParameterName,
-					EditorSettings.TrunkSpecularParameterName,
-				};
 			if (!UE::FoliageBaker::MaterialResolver::ResolveTrunkLeafMaterialScalarParameters(
 					AtlasData.AtlasStats.MaterialAverages,
-					ParameterNames,
+					UE::FoliageBaker::ProxyAssets::GetTrunkLeafParameterNames(
+						EditorSettings),
 					OutRecipe.ScalarParameterValues,
 					OutError))
 			{
@@ -1146,7 +889,7 @@ namespace
 
 		if (EditorSettings.Mode == EFoliageBakerCardMode::CrossCards)
 		{
-			OutRecipe.TwoSidedOverride = !UsesSeparateOneSidedCrossFaces(EditorSettings);
+			OutRecipe.TwoSidedOverride = false;
 		}
 		else if (UsesMultiBillboard(EditorSettings))
 		{
@@ -1158,7 +901,7 @@ namespace
 	bool CreateProxyMaterialAssets(
 		const UStaticMesh& StaticMesh,
 		UMaterialInstanceConstant& TemplateMaterialInstance,
-		const FFoliageBakerCardBakeRequest& EditorSettings,
+		const UFoliageBakerCardsSettings& EditorSettings,
 		FFoliageBakerAssetTransaction& AssetTransaction,
 		const FProxyMeshBuildData& MeshData,
 		const FProxyAtlasBuildData& AtlasData,
@@ -1170,16 +913,22 @@ namespace
 	{
 		if (AtlasData.OutputSelection.bColorAtlas)
 		{
-			OutAssets.AtlasTexture = CreateAtlasTextureAsset(
-				StaticMesh,
-				AssetTransaction,
-				EditorSettings,
-				OutputFolders.TexturePackagePath,
-				AssetDecision,
-				AtlasData.AtlasPixels,
-				AtlasData.AtlasStats,
-				MeshData.PlaneInfos,
-				OutError);
+			OutAssets.AtlasTexture =
+				UE::FoliageBaker::ProxyAssets::CreateColorPlaneAtlasTexture(
+					StaticMesh,
+					AssetTransaction,
+					EditorSettings,
+					OutputFolders,
+					AssetDecision,
+					EditorSettings.bPreserveAlphaMaskValues
+						? EditorSettings.MipMaskCoverageThreshold
+						: 0.0f,
+					AtlasData.AtlasPixels,
+					FIntPoint(
+						AtlasData.AtlasStats.Width,
+						AtlasData.AtlasStats.Height),
+					MeshData.PlaneInfos,
+					OutError);
 			if (!OutAssets.AtlasTexture)
 			{
 				return false;
@@ -1188,35 +937,20 @@ namespace
 
 		if (AtlasData.OutputSelection.bNormalAtlas)
 		{
-			OutAssets.NormalAtlasTexture = CreateNormalAtlasTextureAsset(
-				StaticMesh,
-				AssetTransaction,
-				EditorSettings,
-				OutputFolders.TexturePackagePath,
-				AssetDecision,
-				AtlasData.NormalAtlasPixels,
-				AtlasData.AtlasStats,
-				MeshData.PlaneInfos,
-				OutError);
+			OutAssets.NormalAtlasTexture =
+				UE::FoliageBaker::ProxyAssets::CreateNormalPlaneAtlasTexture(
+					StaticMesh,
+					AssetTransaction,
+					EditorSettings,
+					OutputFolders,
+					AssetDecision,
+					AtlasData.NormalAtlasPixels,
+					FIntPoint(
+						AtlasData.AtlasStats.Width,
+						AtlasData.AtlasStats.Height),
+					MeshData.PlaneInfos,
+					OutError);
 			if (!OutAssets.NormalAtlasTexture)
-			{
-				return false;
-			}
-		}
-
-		if (AtlasData.OutputSelection.bMix)
-		{
-			OutAssets.MixAtlasTexture = CreateMixAtlasTextureAsset(
-				StaticMesh,
-				AssetTransaction,
-				EditorSettings,
-				OutputFolders.TexturePackagePath,
-				AssetDecision,
-				AtlasData.MixAtlasPixels,
-				AtlasData.AtlasStats,
-				MeshData.PlaneInfos,
-				OutError);
-			if (!OutAssets.MixAtlasTexture)
 			{
 				return false;
 			}
@@ -1226,13 +960,12 @@ namespace
 		{
 			const FIntPoint SourceSize(AtlasData.AtlasStats.Width, AtlasData.AtlasStats.Height);
 			const FIntPoint TextureSize = PRTShadow::GetCardAtlasSize(SourceSize, MeshData.PlaneInfos);
-			FFoliageBakerTextureAssetParams TextureParams;
-			TextureParams.OutputFolderName = EditorSettings.TextureOutputFolderName;
-			TextureParams.OutputPackagePathOverride = OutputFolders.TexturePackagePath;
-			TextureParams.AssetNamePrefix = EditorSettings.TextureNamePrefix;
-			TextureParams.AssetNameSuffix = EditorSettings.PRTShadowTextureSuffix;
-			TextureParams.ExistingAssetPolicy = AssetDecision.ExistingAssetPolicy;
-			TextureParams.AssetNameVersion = AssetDecision.AssetNameVersion;
+			FFoliageBakerTextureAssetParams TextureParams =
+				UE::FoliageBaker::ProxyAssets::MakeTextureAssetParams(
+					EditorSettings,
+					OutputFolders,
+					AssetDecision,
+					EditorSettings.PRTShadowTextureSuffix);
 			TextureParams.Width = TextureSize.X;
 			TextureParams.Height = TextureSize.Y;
 			OutAssets.PRTShadowTexture = PRTShadow::CreateAtlasTextureAsset(
@@ -1244,27 +977,15 @@ namespace
 			}
 		}
 
-		FFoliageBakerMaterialInstanceAssetParams MaterialParams;
+		FFoliageBakerMaterialInstanceAssetParams MaterialParams =
+			UE::FoliageBaker::ProxyAssets::MakeMaterialInstanceAssetParams(
+				EditorSettings,
+				OutputFolders,
+				AssetDecision);
 		if (!UsesMultiBillboard(EditorSettings))
 		{
 			MaterialParams.PRTShadowTexture.Emplace(OutAssets.PRTShadowTexture);
 		}
-		MaterialParams.OutputFolderName = EditorSettings.MaterialOutputFolderName;
-		MaterialParams.OutputPackagePathOverride = OutputFolders.MaterialPackagePath;
-		MaterialParams.AssetNamePrefix = EditorSettings.MaterialInstanceNamePrefix;
-		MaterialParams.AssetNameSuffix = EditorSettings.MaterialInstanceNameSuffix;
-		MaterialParams.ExistingAssetPolicy =
-			AssetDecision.ExistingAssetPolicy;
-		MaterialParams.AssetNameVersion = AssetDecision.AssetNameVersion;
-		MaterialParams.ColorAtlasTextureParameterName = EditorSettings.ColorAtlasTextureParameterName;
-		MaterialParams.NormalAtlasTextureParameterName = EditorSettings.NormalMaskDepthTextureParameterName;
-		MaterialParams.MixTextureParameterName = EditorSettings.MixTextureParameterName;
-		MaterialParams.OwnedScalarParameterNames = {
-			EditorSettings.LeafRoughnessParameterName,
-			EditorSettings.LeafSpecularParameterName,
-			EditorSettings.TrunkRoughnessParameterName,
-			EditorSettings.TrunkSpecularParameterName
-		};
 		MaterialParams.ScalarParameterValues = MaterialRecipe.ScalarParameterValues;
 		MaterialParams.VectorParameterValues = MaterialRecipe.VectorParameterValues;
 		MaterialParams.TwoSidedOverride = MaterialRecipe.TwoSidedOverride;
@@ -1275,7 +996,6 @@ namespace
 			TemplateMaterialInstance,
 			OutAssets.AtlasTexture,
 			OutAssets.NormalAtlasTexture,
-			OutAssets.MixAtlasTexture,
 			OutError);
 		return OutAssets.Material != nullptr;
 	}
@@ -1357,7 +1077,6 @@ namespace
 
 		OutResult.AtlasTexture = MaterialAssets.AtlasTexture;
 		OutResult.NormalAtlasTexture = MaterialAssets.NormalAtlasTexture;
-		OutResult.MixAtlasTexture = MaterialAssets.MixAtlasTexture;
 		OutResult.PRTShadowTexture = MaterialAssets.PRTShadowTexture;
 		OutResult.Material = MaterialAssets.Material;
 		return true;
@@ -1366,57 +1085,39 @@ namespace
 	FString BuildProxySuccessReport(
 		const UStaticMesh& StaticMesh,
 		const UMaterialInstanceConstant& MaterialTemplate,
-		const FFoliageBakerCardBakeRequest& Request,
+		const UFoliageBakerCardsSettings& Request,
 		const FProxyPlaneCoverBuildData& CoverData,
 		const FProxyMeshBuildData& MeshData,
 		const FProxyAtlasBuildData& AtlasData,
 		const FProxyMaterialAssetData& MaterialAssets,
 		const FProxyAssetBuildResult& AssetResult)
 	{
-		const FString AlphaPolicyDetails = AtlasData.AtlasStats.MaterialAlphaPolicyDetails.IsEmpty()
-			? FString()
-			: FString::Printf(TEXT("\n  alpha policy:%s"), *AtlasData.AtlasStats.MaterialAlphaPolicyDetails);
-		const FString CrossFaceDetails = Request.Mode != EFoliageBakerCardMode::CrossCards
-			? FString()
-			: FString::Printf(
-				TEXT("\n  cross face mode: %s"),
-				UsesSeparateOneSidedCrossFaces(Request)
-					? TEXT("separate one-sided front/back quads, generated material Two Sided=false")
-					: TEXT("one two-sided quad per direction, generated material Two Sided=true"));
 		const FString AtlasUVDetails = UsesSinglePlaneTwoViewsBillboard(Request)
 			? TEXT("UV0 stores the primary baked tile; UV1 stores the +90-degree baked tile; UV2.xy stores the primary local capture direction")
-			: UsesDoublePlanesTwoViewsBillboard(Request)
-				? TEXT("UV0 stores each plane's baked tile; UV1.xy stores its local capture direction; UV2.x stores plane selector 0 or 1")
-				: UsesMultiBillboard(Request)
-					? TEXT("UV0 stores each depth layer's baked tile; UV1.xy stores the vertex U/V offset from the shared cluster center and UV2.x stores the signed layer-depth offset in centimeters")
-					: Request.Mode == EFoliageBakerCardMode::Billboard
-						? TEXT("UV0 stores the single baked tile")
-						: UsesSeparateOneSidedCrossFaces(Request)
-							? TEXT("each physical face stores its own front/back tile in UV0; generated mesh keeps one UV channel")
-							: TEXT("UV0 stores the front-side tile and UV1 stores the back-side tile");
+			: UsesMultiBillboard(Request)
+				? TEXT("UV0 stores each depth layer's baked tile; UV1.xy stores the vertex U/V offset from the shared cluster center and UV2.x stores the signed layer-depth offset in centimeters")
+				: Request.Mode == EFoliageBakerCardMode::Billboard
+					? TEXT("UV0 stores the single baked tile")
+					: TEXT("each physical face stores its own front/back tile in UV0; generated mesh keeps one UV channel");
 		const FString WindingDetails = UsesSinglePlaneTwoViewsBillboard(Request)
 			? TEXT("one quad in the primary capture frame; the dedicated material owns camera-facing rotation and UV0/UV1 view selection or blending")
-			: UsesDoublePlanesTwoViewsBillboard(Request)
-				? TEXT("two overlapping parallel quads in the primary capture frame; dedicated material controls camera-facing rotation, Dither weights, and spacing")
-				: UsesMultiBillboard(Request)
-					? TEXT("multiple parallel two-sided quads per spatial leaf cluster; the material rotates every layer stack around its reconstructed shared cluster center")
-					: UsesSeparateOneSidedCrossFaces(Request)
-						? TEXT("opposed UE front-face orders with opposed source-facing normals")
-						: TEXT("reversed UE front-face order with source-facing normals");
+			: UsesMultiBillboard(Request)
+				? TEXT("multiple parallel two-sided quads per spatial leaf cluster; the material rotates every layer stack around its reconstructed shared cluster center")
+				: Request.Mode == EFoliageBakerCardMode::CrossCards
+					? TEXT("opposed UE front-face orders with opposed source-facing normals")
+					: TEXT("reversed UE front-face order with source-facing normals");
 		const TCHAR* FeatureName = Request.Mode == EFoliageBakerCardMode::CrossCards
 			? TEXT("Cross Cards")
 			: UsesMultiBillboard(Request)
 				? TEXT("MultiBillboard")
 				: UsesSinglePlaneTwoViewsBillboard(Request)
 					? TEXT("Single Plane - Two Views Billboard")
-					: UsesDoublePlanesTwoViewsBillboard(Request)
-						? TEXT("Double Planes - Two Views Billboard")
-						: TEXT("Single Plane - One View Billboard");
+					: TEXT("Single Plane - One View Billboard");
 		const TCHAR* CaptureDetails = Request.Mode == EFoliageBakerCardMode::CrossCards
 			? TEXT("equally spaced over 180 degrees, front and back baked")
 			: UsesMultiBillboard(Request)
 				? TEXT("connected leaf components clustered in source-local 3D space, then split into parallel fixed-axis depth layers inside every cluster")
-				: UsesTwoViewBillboard(Request)
+				: UsesSinglePlaneTwoViewsBillboard(Request)
 					? TEXT("primary selected axis plus a second local horizontal axis rotated +90 degrees, one baked side per view")
 					: TEXT("one selected axis, one baked side");
 
@@ -1433,47 +1134,26 @@ namespace
 				TEXT("trunk/leaf classification: shared material/parent keyword rule, matched materials=%d, trunk triangles=%d"),
 				CoverData.TrunkLeafClassification.MatchedMaterialCount,
 				CoverData.TrunkLeafClassification.TrunkTriangleCount);
-		const FString TechniqueSummary = FString::Printf(
-			TEXT("%s\n  source LOD: %d, selected-LOD bounds radius: %.3f cm\n  feature: %s, capture=%s, selected-LOD projected bounds, per-plane alpha crop\n  %s%s"),
-			*StaticMesh.GetName(),
-			CoverData.SourceLODIndex,
-			CoverData.FixedFrameWPOBounds.SphereRadius,
-			FeatureName,
-			CaptureDetails,
-			*ClassificationDetails,
-			*CrossFaceDetails);
 		const FString BaseAtlasPath = MaterialAssets.AtlasTexture
 			? MaterialAssets.AtlasTexture->GetPathName()
 			: TEXT("disabled");
 		const FString NormalAtlasPath = MaterialAssets.NormalAtlasTexture
 			? MaterialAssets.NormalAtlasTexture->GetPathName()
 			: TEXT("disabled");
-		const FString MixAtlasPath = MaterialAssets.MixAtlasTexture
-			? MaterialAssets.MixAtlasTexture->GetPathName()
-			: TEXT("disabled");
 		const FString MeshOutputDetails = AssetResult.MeshOutputMode == EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset
-			? FString::Printf(TEXT("%s: %s"), GetMeshOutputModeText(AssetResult.MeshOutputMode), *AssetResult.ProxyMesh->GetPathName())
-			: FString::Printf(TEXT("%s %d on %s"), GetMeshOutputModeText(AssetResult.MeshOutputMode), AssetResult.SourceMeshLODIndex, *AssetResult.ProxyMesh->GetPathName());
+			? FString::Printf(TEXT("%s: %s"), UE::FoliageBaker::GetMeshOutputModeText(AssetResult.MeshOutputMode), *AssetResult.ProxyMesh->GetPathName())
+			: FString::Printf(TEXT("%s %d on %s"), UE::FoliageBaker::GetMeshOutputModeText(AssetResult.MeshOutputMode), AssetResult.SourceMeshLODIndex, *AssetResult.ProxyMesh->GetPathName());
 		const TCHAR* MeshBuildPathDetails = AssetResult.MeshOutputMode == EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset
 			? TEXT("BuildFromMeshDescriptions full build path")
 			: TEXT("source StaticMesh LOD MeshDescription commit");
 		const FString MaterialParameterDetails = FString::Printf(
-			TEXT("BaseColor/AlphaMask=%s, Normal/Mask/Depth=%s, Mix=%s"),
+			TEXT("BaseColor/AlphaMask=%s, Normal/Mask/Depth=%s"),
 			*Request.ColorAtlasTextureParameterName.ToString(),
-			*Request.NormalMaskDepthTextureParameterName.ToString(),
-			*Request.MixTextureParameterName.ToString());
-		const UE::FoliageBaker::MaterialResolver::FTrunkLeafMaterialParameterNames
-			MaterialScalarParameterNames = {
-				Request.LeafRoughnessParameterName,
-				Request.LeafSpecularParameterName,
-				Request.TrunkRoughnessParameterName,
-				Request.TrunkSpecularParameterName,
-			};
+			*Request.NormalMaskDepthTextureParameterName.ToString());
 		const FString MaterialScalarDetails =
 			UE::FoliageBaker::MaterialResolver::BuildTrunkLeafMaterialAveragesReport(
-				!Request.bBakeMix,
 				AtlasData.AtlasStats.MaterialAverages,
-				MaterialScalarParameterNames);
+				UE::FoliageBaker::ProxyAssets::GetTrunkLeafParameterNames(Request));
 		const double MinimumActualTexelsPerMeter =
 			UE::FoliageBaker::TextureResolution::
 				WorldTexelSizeCmToTexelsPerMeter(
@@ -1504,79 +1184,145 @@ namespace
 			? TEXT("target-density per-plane prepass before packing; front/back and grouped-view bounds are conservatively merged when present")
 			: TEXT("packed-atlas prepass before repacking; front/back and grouped-view bounds are conservatively merged when present");
 
-		FString Report = FString::Printf(
-			TEXT("%s%s\n  mesh output: %s\n  source WPO: material shader GPU Time/RealTime=0, evaluated vertices=%d, non-finite culled triangles=%d, maximum displacement=%.3f cm\n  source bake static switches: %s\n  proxy planes: %d, quads: %d, triangles: %d\n  atlas size: %dx%d, largest tile=%d, tile fill=automatic nearest covered pixel, packed tile usage=%.1f%%, front tiles=%d, back tiles=%d, painted pixels=%d, alpha-cropped planes=%d, crop guard=%d px, rasterized refs=%d, masked refs=%d, shooting=%s, resolve=%s\n  resolution: %s\n  alpha crop: %s\n  base color / alpha mask atlas: %s, RGB=BaseColor, A=background 0, visible surface 1 (255)\n  normal/mask/depth atlas: %s, RG=octahedral %s, B=trunk 0.5 (128), leaf 1 (255), A=shared fixed-frame WPO bounds linear depth (near 1, far 0, uncovered 0.5)\n  mix atlas: %s, RGBA=Occlusion/Roughness/Metallic/Emission\n  material scalar averages: %s\n  atlas UVs: %s\n  material instance: %s (parent template: %s; texture parameters: %s)\n  normal bake input triangles: %d / %d\n  proxy normal avg dot(plane, shading): %.3f, angle: %.1f deg\n  proxy build: %s, recompute normals/tangents off, collision off, lightmap UV generation off, distance fields on\n  proxy winding: %s"),
-			*TechniqueSummary,
-			*AlphaPolicyDetails,
-			*MeshOutputDetails,
-			CoverData.WorldPositionOffsetStats.EvaluatedVertexCount,
-			CoverData.WorldPositionOffsetStats.NonFiniteCulledTriangleCount,
-			CoverData.WorldPositionOffsetStats.MaximumDisplacement,
-			*CoverData.BakeMaterialOverrides.BuildReportDetails(),
-			MeshData.OutputStats.PlaneCount,
-			MeshData.OutputStats.QuadCount,
-			MeshData.OutputStats.TriangleCount,
-			AtlasData.AtlasStats.Width,
-			AtlasData.AtlasStats.Height,
-			AtlasData.AtlasStats.TileResolution,
-			AtlasData.AtlasStats.PackedTileUtilizationPercent,
-			AtlasData.AtlasStats.FrontTileCount,
-			AtlasData.AtlasStats.BackTileCount,
-			AtlasData.AtlasStats.PaintedPixels,
-			AtlasData.AtlasStats.AlphaAwareCroppedPlanes,
-			AtlasData.AtlasStats.AlphaAwareTileCropGuardPixels,
-			AtlasData.AtlasStats.RasterizedTriangleReferences,
-			AtlasData.AtlasStats.MaskedMaterialBakeReferences,
-			Request.Mode == EFoliageBakerCardMode::CrossCards
-				? TEXT("dedicated fixed-angle orthographic capture, front and back per plane, all selected-LOD triangles after GPU Time=0 WPO")
-				: UsesMultiBillboard(Request)
-					? TEXT("dedicated fixed-axis orthographic capture per clustered leaf group, matched leaf triangles after GPU Time=0 WPO")
-					: UsesTwoViewBillboard(Request)
-						? TEXT("two dedicated fixed-axis orthographic captures separated by 90 degrees, all selected-LOD triangles after GPU Time=0 WPO")
-						: TEXT("dedicated fixed-axis orthographic capture, all selected-LOD triangles after GPU Time=0 WPO"),
-			UsesTwoViewBillboard(Request)
-				? TEXT("one shared per-tile masked RDG depth winner supplies BaseColor, source object normal, source triangle ID, and packed Mix; each view normal is re-expressed in its capture Facing/Right/Up frame before atlas storage")
-				: TEXT("one shared per-tile masked RDG depth winner supplies BaseColor, object normal, source triangle ID, and packed Mix; no CPU material-property fallback"),
-			*ResolutionDetails,
-			AlphaCropDetails,
-			*BaseAtlasPath,
-			*NormalAtlasPath,
-			UsesTwoViewBillboard(Request)
-				? TEXT("per-view capture-frame normal")
-				: TEXT("object/local-space normal"),
-			*MixAtlasPath,
-			*MaterialScalarDetails,
-			*AtlasUVDetails,
-			*MaterialAssets.Material->GetPathName(),
-			*MaterialTemplate.GetPathName(),
-			*MaterialParameterDetails,
-			MeshData.OutputStats.SourceShadingNormalTriangleCount,
-			MeshData.OutputStats.SourceTriangleCount,
-			MeshData.OutputStats.AveragePlaneToShadingNormalDot,
-			MeshData.OutputStats.AveragePlaneToShadingNormalAngleDegrees,
-			MeshBuildPathDetails,
-			*WindingDetails);
+		FFoliageBakerBakeReport Report(StaticMesh.GetName());
+		Report.Add(
+			TEXT("source LOD"),
+			FString::Printf(
+				TEXT("%d, selected-LOD bounds radius: %.3f cm"),
+				CoverData.SourceLODIndex,
+				CoverData.FixedFrameWPOBounds.SphereRadius));
+		Report.Add(
+			TEXT("feature"),
+			FString::Printf(
+				TEXT("%s, capture=%s, selected-LOD projected bounds, per-plane alpha crop"),
+				FeatureName,
+				CaptureDetails));
+		Report.AddLine(ClassificationDetails);
+		if (Request.Mode == EFoliageBakerCardMode::CrossCards)
+		{
+			Report.Add(
+				TEXT("cross face mode"),
+				TEXT("separate one-sided front/back quads, generated material Two Sided=false"));
+		}
+		if (!AtlasData.AtlasStats.MaterialAlphaPolicyDetails.IsEmpty())
+		{
+			Report.AddLine(
+				TEXT("alpha policy:")
+					+ AtlasData.AtlasStats.MaterialAlphaPolicyDetails);
+		}
+		Report.Add(
+			TEXT("mesh output"),
+			MeshOutputDetails);
+		Report.Add(
+			TEXT("source WPO"),
+			FString::Printf(
+				TEXT("material shader GPU Time/RealTime=0, evaluated vertices=%d, non-finite culled triangles=%d, maximum displacement=%.3f cm"),
+				CoverData.WorldPositionOffsetStats.EvaluatedVertexCount,
+				CoverData.WorldPositionOffsetStats.NonFiniteCulledTriangleCount,
+				CoverData.WorldPositionOffsetStats.MaximumDisplacement));
+		Report.Add(
+			TEXT("source bake static switches"),
+			CoverData.BakeMaterialOverrides.BuildReportDetails());
+		Report.Add(
+			TEXT("proxy planes"),
+			FString::Printf(
+				TEXT("%d, quads: %d, triangles: %d"),
+				MeshData.OutputStats.PlaneCount,
+				MeshData.OutputStats.QuadCount,
+				MeshData.OutputStats.TriangleCount));
+		Report.Add(
+			TEXT("atlas size"),
+			FString::Printf(
+				TEXT("%dx%d, largest tile=%d, tile fill=automatic nearest covered pixel, packed tile usage=%.1f%%, front tiles=%d, back tiles=%d, painted pixels=%d, alpha-cropped planes=%d, crop guard=%d px, rasterized refs=%d, masked refs=%d, shooting=%s, resolve=%s"),
+				AtlasData.AtlasStats.Width,
+				AtlasData.AtlasStats.Height,
+				AtlasData.AtlasStats.TileResolution,
+				AtlasData.AtlasStats.PackedTileUtilizationPercent,
+				AtlasData.AtlasStats.FrontTileCount,
+				AtlasData.AtlasStats.BackTileCount,
+				AtlasData.AtlasStats.PaintedPixels,
+				AtlasData.AtlasStats.AlphaAwareCroppedPlanes,
+				AtlasData.AtlasStats.AlphaAwareTileCropGuardPixels,
+				AtlasData.AtlasStats.RasterizedTriangleReferences,
+				AtlasData.AtlasStats.MaskedMaterialBakeReferences,
+				Request.Mode == EFoliageBakerCardMode::CrossCards
+					? TEXT("dedicated fixed-angle orthographic capture, front and back per plane, all selected-LOD triangles after GPU Time=0 WPO")
+					: UsesMultiBillboard(Request)
+						? TEXT("dedicated fixed-axis orthographic capture per clustered leaf group, matched leaf triangles after GPU Time=0 WPO")
+						: UsesSinglePlaneTwoViewsBillboard(Request)
+							? TEXT("two dedicated fixed-axis orthographic captures separated by 90 degrees, all selected-LOD triangles after GPU Time=0 WPO")
+							: TEXT("dedicated fixed-axis orthographic capture, all selected-LOD triangles after GPU Time=0 WPO"),
+				UsesSinglePlaneTwoViewsBillboard(Request)
+					? TEXT("one shared per-tile masked RDG depth winner supplies BaseColor, source object normal, and source triangle ID; each view normal is re-expressed in its capture Facing/Right/Up frame before atlas storage")
+					: TEXT("one shared per-tile masked RDG depth winner supplies BaseColor, object normal, and source triangle ID; no CPU material-property fallback")));
+		Report.Add(
+			TEXT("resolution"),
+			ResolutionDetails);
+		Report.Add(
+			TEXT("alpha crop"),
+			AlphaCropDetails);
+		Report.Add(
+			TEXT("base color / alpha mask atlas"),
+			FString::Printf(
+				TEXT("%s, RGB=BaseColor, A=background 0, visible surface 1 (255)"),
+				*BaseAtlasPath));
+		Report.Add(
+			TEXT("normal/mask/depth atlas"),
+			FString::Printf(
+				TEXT("%s, RG=octahedral %s, B=trunk 0.5 (128), leaf 1 (255), A=shared fixed-frame WPO bounds linear depth (near 1, far 0, uncovered 0.5)"),
+				*NormalAtlasPath,
+				UsesSinglePlaneTwoViewsBillboard(Request)
+					? TEXT("per-view capture-frame normal")
+					: TEXT("object/local-space normal")));
+		Report.Add(
+			TEXT("material scalar averages"),
+			MaterialScalarDetails);
+		Report.Add(
+			TEXT("atlas UVs"),
+			AtlasUVDetails);
+		Report.Add(
+			TEXT("material instance"),
+			FString::Printf(
+				TEXT("%s (parent template: %s; texture parameters: %s)"),
+				*MaterialAssets.Material->GetPathName(),
+				*MaterialTemplate.GetPathName(),
+				*MaterialParameterDetails));
+		Report.Add(
+			TEXT("normal bake input triangles"),
+			FString::Printf(
+				TEXT("%d / %d"),
+				MeshData.OutputStats.SourceShadingNormalTriangleCount,
+				MeshData.OutputStats.SourceTriangleCount));
+		Report.Add(
+			TEXT("proxy normal avg dot(plane, shading)"),
+			FString::Printf(
+				TEXT("%.3f, angle: %.1f deg"),
+				MeshData.OutputStats.AveragePlaneToShadingNormalDot,
+				MeshData.OutputStats.AveragePlaneToShadingNormalAngleDegrees));
+		Report.Add(
+			TEXT("proxy build"),
+			FString::Printf(
+				TEXT("%s, recompute normals/tangents off, collision off, lightmap UV generation off, distance fields on"),
+				MeshBuildPathDetails));
+		Report.Add(
+			TEXT("proxy winding"),
+			WindingDetails);
 		if (UsesMultiBillboard(Request))
 		{
-			Report += Request.bIncludeReducedTrunk
-				? FString::Printf(
-					TEXT("\n  retained trunk: enabled, source triangles=%d, reduced triangles=%d, requested percentage=%.1f%%, material slots=%d, UV channels=%d, source UVs/materials preserved"),
-					MeshData.OriginalTrunkTriangleCount,
-					MeshData.ReducedTrunkTriangleCount,
-					Request.TrunkTrianglePercentage * 100.0f,
-					MeshData.AdditionalMaterialSlots.Num(),
-					MeshData.RetainedTrunkUVChannelCount)
-				: TEXT("\n  retained trunk: disabled");
+			Report.Add(
+				TEXT("retained trunk"),
+				Request.bIncludeReducedTrunk
+					? FString::Printf(
+						TEXT("enabled, source triangles=%d, reduced triangles=%d, requested percentage=%.1f%%, material slots=%d, UV channels=%d, source UVs/materials preserved"),
+						MeshData.OriginalTrunkTriangleCount,
+						MeshData.ReducedTrunkTriangleCount,
+						Request.TrunkTrianglePercentage * 100.0f,
+						MeshData.AdditionalMaterialSlots.Num(),
+						MeshData.RetainedTrunkUVChannelCount)
+					: FString(TEXT("disabled")));
 		}
-		return Report;
+		return Report.ToString();
 	}
-
-	enum class EPipelineStageResult : uint8
-	{
-		Succeeded,
-		Failed,
-		Cancelled
-	};
 
 	class FCardBakePipeline final
 	{
@@ -1584,26 +1330,17 @@ namespace
 		FCardBakePipeline(
 			UStaticMesh& InStaticMesh,
 			UMaterialInstanceConstant& InMaterialTemplate,
-			const FFoliageBakerCardBakeRequest& InSettings,
-			const FFoliageBakerMeshOutputSelector& InMeshOutputSelector)
+			const UFoliageBakerCardsSettings& InSettings,
+			const FFoliageBakerProxyPreflightResult& InPreflightResult)
 			: StaticMesh(InStaticMesh)
 			, MaterialTemplate(InMaterialTemplate)
 			, Settings(InSettings)
-			, MeshOutputSelector(InMeshOutputSelector)
+			, PreflightResult(InPreflightResult)
 		{
 		}
 
 		FProxyAssetBuildResult Run()
 		{
-			const EPipelineStageResult PreflightStageResult = RunPreflightStage();
-			if (PreflightStageResult == EPipelineStageResult::Cancelled)
-			{
-				return MakeProxyBuildCancelled(StaticMesh);
-			}
-			if (PreflightStageResult == EPipelineStageResult::Failed)
-			{
-				return Fail();
-			}
 			if (!BuildSourceStage())
 			{
 				return Fail();
@@ -1662,24 +1399,6 @@ namespace
 		bool BuildGeometryStage()
 		{
 			return BuildProxyMeshData(Source, Geometry, Error);
-		}
-
-		EPipelineStageResult RunPreflightStage()
-		{
-			const EFoliageBakerProxyPreflightStatus Status =
-				FFoliageBakerProxyPreflight::Run(
-					StaticMesh,
-					BuildCardPreflightRequest(Settings),
-					MeshOutputSelector,
-					PreflightResult,
-					Error);
-			if (Status == EFoliageBakerProxyPreflightStatus::Cancelled)
-			{
-				return EPipelineStageResult::Cancelled;
-			}
-			return Status == EFoliageBakerProxyPreflightStatus::Succeeded
-				? EPipelineStageResult::Succeeded
-				: EPipelineStageResult::Failed;
 		}
 
 		bool PrepareCaptureGeometryStage()
@@ -1757,15 +1476,14 @@ namespace
 
 		UStaticMesh& StaticMesh;
 		UMaterialInstanceConstant& MaterialTemplate;
-		const FFoliageBakerCardBakeRequest& Settings;
-		const FFoliageBakerMeshOutputSelector& MeshOutputSelector;
+		const UFoliageBakerCardsSettings& Settings;
+		const FFoliageBakerProxyPreflightResult& PreflightResult;
 		FString Error;
 		FProxyPlaneCoverBuildData Source;
 		FProxyMeshBuildData Geometry;
 		FProxyAtlasBuildData Atlas;
 		FProxyMaterialRecipe MaterialRecipe;
 		FProxyMaterialAssetData MaterialAssets;
-		FFoliageBakerProxyPreflightResult PreflightResult;
 		FFoliageBakerAssetTransaction AssetTransaction;
 		FProxyAssetBuildResult Result;
 	};
@@ -1786,10 +1504,6 @@ namespace
 		{
 			OutCreatedAssets.Add(BuildResult.NormalAtlasTexture);
 		}
-		if (BuildResult.MixAtlasTexture)
-		{
-			OutCreatedAssets.Add(BuildResult.MixAtlasTexture);
-		}
 		if (BuildResult.PRTShadowTexture)
 		{
 			OutCreatedAssets.Add(BuildResult.PRTShadowTexture);
@@ -1802,20 +1516,16 @@ namespace
 
 	bool ValidateCardBakeRequest(
 		const UStaticMesh& SourceStaticMesh,
-		const FFoliageBakerCardBakeRequest& Request,
+		const UFoliageBakerCardsSettings& Request,
 		FString& OutFailureReport)
 	{
 		auto Fail = [&OutFailureReport, &SourceStaticMesh](const FString& Message)
 		{
-			OutFailureReport = FString::Printf(
-				TEXT("%s\n  failed: %s"),
-				*SourceStaticMesh.GetName(),
-				*Message);
+			OutFailureReport = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Message);
 			return false;
 		};
 		if (!Request.bBakeBaseColorAlphaMask
 			&& !Request.bBakeNormalMaskDepth
-			&& !Request.bBakeMix
 			&& !Request.bBakePRTShadowTex)
 		{
 			return Fail(TEXT("no texture output is enabled."));
@@ -1852,17 +1562,13 @@ namespace
 			|| !ValidateTextureParameterName(
 				Request.bBakeNormalMaskDepth,
 				Request.NormalMaskDepthTextureParameterName,
-				TEXT("Normal/Mask/Depth"))
-			|| !ValidateTextureParameterName(
-				Request.bBakeMix,
-				Request.MixTextureParameterName,
-				TEXT("Mix")))
+				TEXT("Normal/Mask/Depth")))
 		{
 			return false;
 		}
-		if (Request.TextureResolution
+		if (Request.TextureAtlasResolution
 				< UE::FoliageBaker::TextureResolution::MinimumSupportedAtlasResolution
-			|| Request.TextureResolution
+			|| Request.TextureAtlasResolution
 				> UE::FoliageBaker::TextureResolution::MaximumSupportedAtlasResolution)
 		{
 			return Fail(TEXT("texture resolution must be between 64 and 4096."));
@@ -1886,60 +1592,42 @@ namespace
 		return true;
 	}
 
-	FFoliageBakerCardBakeRequest SanitizeCardBakeRequest(
-		const FFoliageBakerCardBakeRequest& Request)
+	// Brings numeric settings into the ranges the bake supports. The panel
+	// clamps the same ranges; values read from a config file are not clamped.
+	void ClampCardBakeSettings(UFoliageBakerCardsSettings& Settings)
 	{
-		FFoliageBakerCardBakeRequest Result = Request;
-		Result.CrossCardPlaneCount = FMath::Clamp(Request.CrossCardPlaneCount, 2, 5);
-		Result.MultiBillboardClusterCount =
-			FMath::Clamp(Request.MultiBillboardClusterCount, 1, 128);
-		Result.MultiBillboardsPerCluster =
-			FMath::Clamp(Request.MultiBillboardsPerCluster, 2, 8);
-		Result.TrunkTrianglePercentage =
-			FMath::Clamp(Request.TrunkTrianglePercentage, 0.05f, 1.0f);
-		Result.TargetTexelsPerMeter =
-			FMath::Max(Request.TargetTexelsPerMeter, 0.01);
-		Result.MinimumTextureAtlasResolution =
+		Settings.CrossCardPlaneCount = FMath::Clamp(Settings.CrossCardPlaneCount, 2, 5);
+		Settings.MultiBillboardClusterCount =
+			FMath::Clamp(Settings.MultiBillboardClusterCount, 1, 128);
+		Settings.MultiBillboardsPerCluster =
+			FMath::Clamp(Settings.MultiBillboardsPerCluster, 2, 8);
+		Settings.TrunkTrianglePercentage =
+			FMath::Clamp(Settings.TrunkTrianglePercentage, 0.05f, 1.0f);
+		Settings.TargetTexelsPerMeter =
+			FMath::Max(Settings.TargetTexelsPerMeter, 0.01);
+		Settings.MinimumTextureAtlasResolution =
 			FMath::Clamp(
-				Request.MinimumTextureAtlasResolution,
+				Settings.MinimumTextureAtlasResolution,
 				UE::FoliageBaker::TextureResolution::MinimumSupportedAtlasResolution,
 				UE::FoliageBaker::TextureResolution::MaximumSupportedAtlasResolution);
-		Result.TextureResolution =
+		Settings.TextureAtlasResolution =
 			FMath::Clamp(
-				Request.TextureResolution,
+				Settings.TextureAtlasResolution,
 				UE::FoliageBaker::TextureResolution::MinimumSupportedAtlasResolution,
 				UE::FoliageBaker::TextureResolution::MaximumSupportedAtlasResolution);
-		Result.AlphaCropGuardPixels = FMath::Clamp(Request.AlphaCropGuardPixels, 2, 16);
-		Result.MipMaskCoverageThreshold =
-			FMath::Clamp(Request.MipMaskCoverageThreshold, 0.01f, 1.0f);
-
-		const FString FeatureSuffix = Request.Mode == EFoliageBakerCardMode::CrossCards
-			? TEXT("_Cross")
-			: UsesMultiBillboard(Request)
-				? TEXT("_MultiBillboard")
-				: UsesSinglePlaneTwoViewsBillboard(Request)
-					? TEXT("_SinglePlaneTwoViews")
-					: UsesDoublePlanesTwoViewsBillboard(Request)
-						? TEXT("_DoubleBillboard")
-						: TEXT("_Billboard");
-		Result.BaseColorAlphaMaskTextureSuffix = FeatureSuffix + Request.BaseColorAlphaMaskTextureSuffix;
-		Result.NormalMaskDepthTextureSuffix = FeatureSuffix + Request.NormalMaskDepthTextureSuffix;
-		Result.MixTextureSuffix = FeatureSuffix + Request.MixTextureSuffix;
-		Result.PRTShadowTextureSuffix = FeatureSuffix + PRTShadow::TextureSuffix;
-		Result.MaterialInstanceNameSuffix = FeatureSuffix + Request.MaterialInstanceNameSuffix;
-		return Result;
+		Settings.AlphaCropGuardPixels = FMath::Clamp(Settings.AlphaCropGuardPixels, 2, 16);
+		Settings.MipMaskCoverageThreshold =
+			FMath::Clamp(Settings.MipMaskCoverageThreshold, 0.01f, 1.0f);
 	}
 
 	FFoliageBakerCardBakeResult BuildCardBakeResult(const FProxyAssetBuildResult& BuildResult)
 	{
 		FFoliageBakerCardBakeResult Result;
 		Result.bSucceeded = BuildResult.bSucceeded;
-		Result.bCancelled = BuildResult.bCancelled;
 		Result.ProxyMesh = BuildResult.ProxyMesh;
 		Result.SourceMeshLODIndex = BuildResult.SourceMeshLODIndex;
 		Result.ColorAlphaMaskTexture = BuildResult.AtlasTexture;
 		Result.NormalMaskDepthTexture = BuildResult.NormalAtlasTexture;
-		Result.MixTexture = BuildResult.MixAtlasTexture;
 		Result.MaterialInstance = BuildResult.Material;
 		Result.Report = BuildResult.Report;
 		AppendCardCreatedAssets(BuildResult, Result.CreatedAssets);
@@ -1948,31 +1636,59 @@ namespace
 }
 
 
+bool FFoliageBakerCardBaker::BakesPRTShadowTex(
+	const UFoliageBakerCardsSettings& Settings)
+{
+	// MultiBillboard has no PRTShadowTex output; its panel hides the option.
+	return Settings.Mode != EFoliageBakerCardMode::MultiBillboard
+		&& Settings.bBakePRTShadowTex;
+}
+
+FFoliageBakerProxyPreflightRequest FFoliageBakerCardBaker::BuildPreflightRequest(
+	const UFoliageBakerCardsSettings& Settings)
+{
+	return FFoliageBakerProxyPreflight::MakeRequest(
+		Settings,
+		BuildSourceLODAssetParams(Settings),
+		GetCardMeshAssetSuffix(Settings),
+		BakesPRTShadowTex(Settings)
+			? TOptional<FString>(Settings.PRTShadowTextureSuffix)
+			: TOptional<FString>());
+}
+
 FFoliageBakerCardBakeResult FFoliageBakerCardBaker::Bake(
 	UStaticMesh& SourceStaticMesh,
 	UMaterialInstanceConstant& MaterialTemplate,
-	const FFoliageBakerCardBakeRequest& Request,
-	const FFoliageBakerMeshOutputSelector& MeshOutputSelector)
+	const UFoliageBakerCardsSettings& Settings,
+	const FFoliageBakerProxyPreflightResult& PreflightResult)
 {
+	// The bake works on its own copy of the settings, so it can normalize the
+	// values that the panel and the config file do not guarantee.
+	const TStrongObjectPtr<UFoliageBakerCardsSettings> BakeSettings(
+		DuplicateObject<UFoliageBakerCardsSettings>(
+			&Settings,
+			GetTransientPackage()));
+	BakeSettings->bBakePRTShadowTex = BakesPRTShadowTex(Settings);
+
 	FString ValidationFailureReport;
 	if (!ValidateCardBakeRequest(
 			SourceStaticMesh,
-			Request,
+			*BakeSettings,
 			ValidationFailureReport))
 	{
 		FFoliageBakerCardBakeResult Result;
 		Result.Report = MoveTemp(ValidationFailureReport);
 		return Result;
 	}
-	const FFoliageBakerCardBakeRequest SanitizedRequest = SanitizeCardBakeRequest(Request);
+	ClampCardBakeSettings(*BakeSettings);
 
 	FProxyAssetBuildResult InternalResult;
 	{
 		FCardBakePipeline Pipeline(
 			SourceStaticMesh,
 			MaterialTemplate,
-			SanitizedRequest,
-			MeshOutputSelector);
+			*BakeSettings,
+			PreflightResult);
 		InternalResult = Pipeline.Run();
 	}
 	return BuildCardBakeResult(InternalResult);

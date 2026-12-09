@@ -104,7 +104,6 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyPreviewData
 struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyAnalysisResult
 {
 	bool bSucceeded = false;
-	bool bCancelled = false;
 	int32 BranchCount = 0;
 	TSharedPtr<FFoliageBakerTreeHierarchyPreviewData> PreviewData;
 	FString Report;

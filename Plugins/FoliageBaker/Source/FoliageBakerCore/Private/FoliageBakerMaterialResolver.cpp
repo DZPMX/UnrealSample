@@ -86,7 +86,7 @@ namespace UE::FoliageBaker::MaterialResolver
 
 	bool FMaterialOutputSelection::HasAnyOutput() const
 	{
-		return bColorAtlas || bNormalAtlas || bMix;
+		return bColorAtlas || bNormalAtlas;
 	}
 
 	void FTrunkLeafMaterialAverages::AddSample(
@@ -220,15 +220,9 @@ namespace UE::FoliageBaker::MaterialResolver
 	}
 
 	FString BuildTrunkLeafMaterialAveragesReport(
-		const bool bEnabled,
 		const FTrunkLeafMaterialAverages& Averages,
 		const FTrunkLeafMaterialParameterNames& ParameterNames)
 	{
-		if (!bEnabled)
-		{
-			return TEXT("disabled because Mix output is enabled");
-		}
-
 		const FString LeafDetails = Averages.HasLeafSamples()
 			? FString::Printf(
 				TEXT("LeafRoughness=%s:%.4f, LeafSpecular=%s:%.4f; visible samples=%lld"),

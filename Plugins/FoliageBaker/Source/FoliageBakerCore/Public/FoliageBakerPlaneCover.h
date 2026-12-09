@@ -12,6 +12,9 @@ namespace UE::FoliageBaker::PlaneCover
 	// projection keeps the last two renderer texcoords reserved for bake data.
 	constexpr int32 MaxSourceMeshUVChannels = 8;
 	constexpr int32 MaxMaterialBakeUVChannels = 6;
+	// Polygon-group slot name emitted for generated proxy planes. Asset
+	// installation renames it to the generated material instance's name.
+	inline constexpr TCHAR ProxyPlaneMaterialSlotName[] = TEXT("BillboardProxy");
 
 	enum class EPlaneProxyCrackReductionMode : uint8
 	{

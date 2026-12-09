@@ -124,7 +124,6 @@ namespace
 		FOwnedMaterialParameterNames Result;
 		AddOwnedParameterName(Result.Texture, Params.ColorAtlasTextureParameterName);
 		AddOwnedParameterName(Result.Texture, Params.NormalAtlasTextureParameterName);
-		AddOwnedParameterName(Result.Texture, Params.MixTextureParameterName);
 		if (Params.PRTShadowTexture.IsSet())
 		{
 			AddOwnedParameterName(Result.Texture, FName(UE::FoliageBaker::PRTShadow::TextureParameterName));
@@ -636,9 +635,10 @@ namespace
 	void PrepareMeshDescriptionMaterialSlotNames(
 		FMeshDescription& MeshDescription,
 		const FName ProxyMaterialSlotName,
-		const FName LegacyProxyMaterialSlotName,
 		const bool bPreserveAdditionalMaterialSlots)
 	{
+		const FName ProxyPlaneMaterialSlotName(
+			UE::FoliageBaker::PlaneCover::ProxyPlaneMaterialSlotName);
 		FStaticMeshAttributes Attributes(MeshDescription);
 		Attributes.Register(true);
 		TPolygonGroupAttributesRef<FName> MaterialSlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
@@ -646,7 +646,7 @@ namespace
 		{
 			if (!bPreserveAdditionalMaterialSlots
 				|| MaterialSlotNames[PolygonGroupID].IsNone()
-				|| MaterialSlotNames[PolygonGroupID] == LegacyProxyMaterialSlotName)
+				|| MaterialSlotNames[PolygonGroupID] == ProxyPlaneMaterialSlotName)
 			{
 				MaterialSlotNames[PolygonGroupID] = ProxyMaterialSlotName;
 			}
@@ -715,16 +715,11 @@ namespace
 
 	int32 EnsureProxyMaterialSlot(
 		UStaticMesh& StaticMesh,
-		UMaterialInterface& Material,
-		const FName LegacySlotName)
+		UMaterialInterface& Material)
 	{
 		const FName MaterialSlotName = Material.GetFName();
 		TArray<FStaticMaterial>& StaticMaterials = StaticMesh.GetStaticMaterials();
-		int32 MaterialIndex = FindMaterialSlotIndex(StaticMaterials, MaterialSlotName);
-		if (MaterialIndex == INDEX_NONE && LegacySlotName != MaterialSlotName)
-		{
-			MaterialIndex = FindMaterialSlotIndex(StaticMaterials, LegacySlotName);
-		}
+		const int32 MaterialIndex = FindMaterialSlotIndex(StaticMaterials, MaterialSlotName);
 		if (MaterialIndex != INDEX_NONE)
 		{
 			AssignMaterialSlot(StaticMaterials[MaterialIndex], Material, MaterialSlotName);
@@ -911,7 +906,7 @@ namespace
 		SourceModel.BuildSettings.bGenerateLightmapUVs = false;
 		SourceModel.BuildSettings.SrcLightmapIndex = 0;
 		SourceModel.BuildSettings.DstLightmapIndex = 0;
-		SourceModel.BuildSettings.bUseFullPrecisionUVs = false;
+		SourceModel.BuildSettings.bUseFullPrecisionUVs = true;
 		SourceModel.BuildSettings.DistanceFieldResolutionScale = 1.0f;
 		SourceModel.ReductionSettings.PercentTriangles = 1.0f;
 		SourceModel.ReductionSettings.PercentVertices = 1.0f;
@@ -956,7 +951,7 @@ namespace
 			SourceModel.BuildSettings.bGenerateLightmapUVs = false;
 			SourceModel.BuildSettings.SrcLightmapIndex = 0;
 			SourceModel.BuildSettings.DstLightmapIndex = 0;
-			SourceModel.BuildSettings.bUseFullPrecisionUVs = false;
+			SourceModel.BuildSettings.bUseFullPrecisionUVs = true;
 		}
 
 		if (StaticMesh.IsMeshDescriptionValid(LODIndex))
@@ -1033,94 +1028,15 @@ namespace
 		}
 	}
 
-	void ShiftSectionInfoMapForInsertedLOD(
-		FMeshSectionInfoMap& SectionInfoMap,
-		const int32 OldLODCount,
-		const int32 InsertLODIndex)
-	{
-		for (int32 SourceLODIndex = OldLODCount - 1; SourceLODIndex >= InsertLODIndex; --SourceLODIndex)
-		{
-			const int32 DestinationLODIndex = SourceLODIndex + 1;
-			const int32 SourceSectionCount = SectionInfoMap.GetSectionNumber(SourceLODIndex);
-			TArray<FMeshSectionInfo> SourceSections;
-			SourceSections.Reserve(SourceSectionCount);
-			for (int32 SectionIndex = 0; SectionIndex < SourceSectionCount; ++SectionIndex)
-			{
-				SourceSections.Add(SectionInfoMap.Get(SourceLODIndex, SectionIndex));
-			}
-
-			RemoveSectionInfoForLOD(SectionInfoMap, DestinationLODIndex);
-			for (int32 SectionIndex = 0; SectionIndex < SourceSections.Num(); ++SectionIndex)
-			{
-				SectionInfoMap.Set(DestinationLODIndex, SectionIndex, SourceSections[SectionIndex]);
-			}
-			RemoveSectionInfoForLOD(SectionInfoMap, SourceLODIndex);
-		}
-	}
-
-	void ShiftLODIndexForInsertion(int32& LODIndex, const int32 InsertLODIndex)
-	{
-		if (LODIndex >= InsertLODIndex)
-		{
-			++LODIndex;
-		}
-	}
-
-	void ShiftStaticMeshLODReferencesForInsertion(UStaticMesh& StaticMesh, const int32 InsertLODIndex)
-	{
-		FPerPlatformInt MinimumLOD = StaticMesh.GetMinLOD();
-		ShiftLODIndexForInsertion(MinimumLOD.Default, InsertLODIndex);
-		for (TPair<FName, int32>& Entry : MinimumLOD.PerPlatform)
-		{
-			ShiftLODIndexForInsertion(Entry.Value, InsertLODIndex);
-		}
-		StaticMesh.SetMinLOD(MoveTemp(MinimumLOD));
-
-		FPerQualityLevelInt QualityMinimumLOD = StaticMesh.GetQualityLevelMinLOD();
-		ShiftLODIndexForInsertion(QualityMinimumLOD.Default, InsertLODIndex);
-		for (TPair<int32, int32>& Entry : QualityMinimumLOD.PerQuality)
-		{
-			ShiftLODIndexForInsertion(Entry.Value, InsertLODIndex);
-		}
-		StaticMesh.SetQualityLevelMinLOD(MoveTemp(QualityMinimumLOD));
-		ShiftLODIndexForInsertion(StaticMesh.LODForCollision, InsertLODIndex);
-	}
-
-	void InsertSourceModel(UStaticMesh& StaticMesh, const int32 InsertLODIndex)
-	{
-		const int32 OldLODCount = StaticMesh.GetNumSourceModels();
-		ShiftSectionInfoMapForInsertedLOD(StaticMesh.GetSectionInfoMap(), OldLODCount, InsertLODIndex);
-		ShiftSectionInfoMapForInsertedLOD(StaticMesh.GetOriginalSectionInfoMap(), OldLODCount, InsertLODIndex);
-
-		TArray<FStaticMeshSourceModel> SourceModels = StaticMesh.MoveSourceModels();
-		SourceModels.InsertDefaulted(InsertLODIndex);
-		SourceModels[InsertLODIndex].CreateSubObjects(&StaticMesh);
-		StaticMesh.SetSourceModels(MoveTemp(SourceModels));
-
-		for (int32 LODIndex = 0; LODIndex < StaticMesh.GetNumSourceModels(); ++LODIndex)
-		{
-			if (LODIndex == InsertLODIndex)
-			{
-				continue;
-			}
-			FMeshReductionSettings& ReductionSettings = StaticMesh.GetSourceModel(LODIndex).ReductionSettings;
-			if (ReductionSettings.BaseLODModel >= InsertLODIndex)
-			{
-				++ReductionSettings.BaseLODModel;
-			}
-		}
-		ShiftStaticMeshLODReferencesForInsertion(StaticMesh, InsertLODIndex);
-	}
-
 	struct FGeneratedLODMetadataValue
 	{
 		FName Key = NAME_None;
 		int32 LODIndex = INDEX_NONE;
 	};
 
-	TArray<FGeneratedLODMetadataValue> FindGeneratedLODMetadataAtOrAfter(
+	TArray<FGeneratedLODMetadataValue> FindGeneratedLODMetadataAt(
 		const UStaticMesh& StaticMesh,
-		const int32 MinimumLODIndex)
+		const int32 LODIndex)
 	{
 		TArray<FGeneratedLODMetadataValue> Result;
 		const TMap<FName, FString>* ObjectMetadata = FMetaData::GetMapForObject(&StaticMesh);
@@ -1136,8 +1052,7 @@ namespace
 			if (KeyString.StartsWith(TEXT("FoliageBaker."), ESearchCase::CaseSensitive)
 				&& KeyString.EndsWith(TEXT("LOD"), ESearchCase::CaseSensitive)
 				&& LexTryParseString(ExistingLODIndex, *Entry.Value)
-				&& ExistingLODIndex >= MinimumLODIndex
-				&& StaticMesh.IsSourceModelValid(ExistingLODIndex))
+				&& ExistingLODIndex == LODIndex)
 			{
 				Result.Add({ Entry.Key, ExistingLODIndex });
 			}
@@ -1176,15 +1091,15 @@ namespace
 	}
 
 	void GenerateOctaNormalMaskDepthMip(
-		const FColor* SourcePixels,
+		const TArrayView64<const FColor> SourcePixels,
 		const int32 SourceWidth,
 		const int32 SourceHeight,
-		FColor* DestinationPixels,
+		const TArrayView64<FColor> DestinationPixels,
 		const int32 DestinationWidth,
 		const int32 DestinationHeight)
 	{
-		if (!SourcePixels
-			|| !DestinationPixels
+		if (SourcePixels.IsEmpty()
+			|| DestinationPixels.IsEmpty()
 			|| SourceWidth <= 0
 			|| SourceHeight <= 0
 			|| DestinationWidth <= 0
@@ -1258,16 +1173,16 @@ namespace
 	}
 
 	void GenerateAlphaMaskMipAlpha(
-		const uint8* SourceAlphaValues,
+		const TConstArrayView<uint8> SourceAlphaValues,
 		const int32 SourceWidth,
 		const int32 SourceHeight,
-		FColor* DestinationPixels,
+		const TArrayView64<FColor> DestinationPixels,
 		const int32 DestinationWidth,
 		const int32 DestinationHeight,
 		const float CoverageThreshold)
 	{
-		if (!SourceAlphaValues
-			|| !DestinationPixels
+		if (SourceAlphaValues.IsEmpty()
+			|| DestinationPixels.IsEmpty()
 			|| SourceWidth <= 0
 			|| SourceHeight <= 0
 			|| DestinationWidth <= 0
@@ -1428,14 +1343,13 @@ namespace
 			FImage& DestinationTile,
 			const int32 TileIndex)
 		{
-			FColor* DestinationPixels =
-				reinterpret_cast<FColor*>(DestinationTile.RawData.GetData());
+			const TArrayView64<FColor> DestinationPixels =
+				DestinationTile.AsBGRA8();
 			if (Params.MipMode
 				== EFoliageBakerTextureMipMode::OctaNormalMaskDepth)
 			{
 				GenerateOctaNormalMaskDepthMip(
-					reinterpret_cast<const FColor*>(
-						SourceTile.RawData.GetData()),
+					SourceTile.AsBGRA8(),
 					static_cast<int32>(SourceTile.SizeX),
 					static_cast<int32>(SourceTile.SizeY),
 					DestinationPixels,
@@ -1446,7 +1360,7 @@ namespace
 			{
 				const FIntRect& TileRect = TileRects[TileIndex];
 				GenerateAlphaMaskMipAlpha(
-					MipZeroTileAlpha[TileIndex].GetData(),
+					MipZeroTileAlpha[TileIndex],
 					TileRect.Width(),
 					TileRect.Height(),
 					DestinationPixels,
@@ -1465,15 +1379,14 @@ namespace
 				1,
 				ERawImageFormat::BGRA8,
 				GammaSpace);
-			FColor* TileMipZeroPixels =
-				reinterpret_cast<FColor*>(TileMipZero.RawData.GetData());
+			const TArrayView64<FColor> TileMipZeroPixels = TileMipZero.AsBGRA8();
 			for (int32 LocalY = 0; LocalY < TileRect.Height(); ++LocalY)
 			{
 				FMemory::Memcpy(
-					TileMipZeroPixels + LocalY * TileRect.Width(),
-					Pixels.GetData()
-						+ (TileRect.Min.Y + LocalY) * Params.Width
-						+ TileRect.Min.X,
+					&TileMipZeroPixels[LocalY * TileRect.Width()],
+					&Pixels[
+						(TileRect.Min.Y + LocalY) * Params.Width
+						+ TileRect.Min.X],
 					static_cast<SIZE_T>(TileRect.Width()) * sizeof(FColor));
 			}
 			if (AlphaMaskMipCoverageThreshold > 0.0f)
@@ -1509,13 +1422,14 @@ namespace
 			}
 		}
 
-		TArray<FColor*> MipData;
+		TArray<TArrayView64<FColor>> MipData;
 		MipData.Reserve(NumMips);
 		for (int32 MipIndex = 0; MipIndex < NumMips; ++MipIndex)
 		{
-			FColor* LockedMip =
-				reinterpret_cast<FColor*>(Texture.Source.LockMip(MipIndex));
-			if (!LockedMip)
+			// FTextureSource::LockMip exposes raw bytes at this engine boundary;
+			// it is wrapped in a sized view immediately and never stored raw.
+			uint8* const LockedMipBytes = Texture.Source.LockMip(MipIndex);
+			if (!LockedMipBytes)
 			{
 				for (int32 LockedMipIndex = MipData.Num() - 1;
 					LockedMipIndex >= 0;
@@ -1528,7 +1442,12 @@ namespace
 					MipIndex);
 				return false;
 			}
-			MipData.Add(LockedMip);
+			const int64 MipPixelCount =
+				static_cast<int64>(FMath::Max(1, Params.Width >> MipIndex))
+				* static_cast<int64>(FMath::Max(1, Params.Height >> MipIndex));
+			MipData.Add(TArrayView64<FColor>(
+				reinterpret_cast<FColor*>(LockedMipBytes),
+				MipPixelCount));
 		}
 
 		for (int32 MipIndex = 0; MipIndex < NumMips; ++MipIndex)
@@ -1597,9 +1516,8 @@ namespace
 					{
 						const FImage& TileMip =
 							CurrentTileMips[TileIndex];
-						const FColor* TileMipData =
-							reinterpret_cast<const FColor*>(
-								TileMip.RawData.GetData());
+						const TArrayView64<const FColor> TileMipData =
+							TileMip.AsBGRA8();
 						const int32 TileMipWidth =
 							static_cast<int32>(TileMip.SizeX);
 						const int32 TileMipHeight =
@@ -1702,42 +1620,13 @@ namespace
 				}
 			}
 		}
-		else if (Params.OutputMode == EFoliageBakerMeshAssetOutputMode::InsertIntoSourceMeshLOD)
-		{
-			if (!SourceStaticMesh.IsSourceModelValid(Params.RequestedInsertAfterLODIndex))
-			{
-				OutError = FString::Printf(
-					TEXT("Cannot insert after LOD %d on %s because that source LOD does not exist."),
-					Params.RequestedInsertAfterLODIndex,
-					*SourceStaticMesh.GetName());
-				return false;
-			}
-			if (Params.RequestedInsertAfterLODIndex < Params.SourceLODIndex)
-			{
-				OutError = FString::Printf(
-					TEXT("Cannot insert after LOD %d because it is before the selected source LOD %d. Insert after the source LOD or a later LOD so the source geometry is not renumbered."),
-					Params.RequestedInsertAfterLODIndex,
-					Params.SourceLODIndex);
-				return false;
-			}
-			if (SourceStaticMesh.GetNumSourceModels() >= MAX_STATIC_MESH_LODS)
-			{
-				OutError = FString::Printf(
-					TEXT("Cannot insert a proxy LOD into %s because Static Meshes support at most %d LODs."),
-					*SourceStaticMesh.GetName(),
-					MAX_STATIC_MESH_LODS);
-				return false;
-			}
-			OutLODIndex = Params.RequestedInsertAfterLODIndex + 1;
-		}
 		else
 		{
 			OutError = TEXT("A source-mesh LOD output mode is required.");
 			return false;
 		}
 
-		if (Params.OutputMode != EFoliageBakerMeshAssetOutputMode::InsertIntoSourceMeshLOD
-			&& OutLODIndex <= Params.SourceLODIndex)
+		if (OutLODIndex <= Params.SourceLODIndex)
 		{
 			OutError = FString::Printf(
 				TEXT("Output LOD %d must be after the selected source LOD %d on %s."),
@@ -1967,8 +1856,10 @@ void FFoliageBakerAssetTransaction::Rollback()
 FString FFoliageBakerGeneratedAssetPath::BuildAssetName(
 	const int32 AssetNameVersion) const
 {
+	// A Create New set carries its version between the source name and the
+	// suffix, as in T_Tree_01_Billboard_DA.
 	const FString VersionToken = AssetNameVersion > 0
-		? FString::Printf(TEXT("%02d"), AssetNameVersion)
+		? FString::Printf(TEXT("_%02d"), AssetNameVersion)
 		: FString();
 	return ObjectTools::SanitizeObjectName(
 		AssetNameStem + VersionToken + AssetNameSuffix);
@@ -1985,6 +1876,21 @@ FString FFoliageBakerGeneratedAssetPath::BuildObjectPath(
 {
 	const FString AssetName = BuildAssetName(AssetNameVersion);
 	return (PackagePath / AssetName) + TEXT(".") + AssetName;
+}
+
+TStrongObjectPtr<UObject> FFoliageBakerAssetBuilder::LoadExistingAsset(
+	const FString& PackageName,
+	const FString& AssetName)
+{
+	const FString ObjectPath = PackageName + TEXT(".") + AssetName;
+	TStrongObjectPtr<UObject> ExistingAsset(
+		StaticFindObject(UObject::StaticClass(), nullptr, *ObjectPath));
+	if (!ExistingAsset && FPackageName::DoesPackageExist(PackageName))
+	{
+		ExistingAsset.Reset(
+			StaticLoadObject(UObject::StaticClass(), nullptr, *ObjectPath));
+	}
+	return ExistingAsset;
 }
 
 bool FFoliageBakerAssetBuilder::BuildGeneratedAssetPath(
@@ -2245,8 +2151,8 @@ TStrongObjectPtr<UTexture2D> FFoliageBakerAssetBuilder::CreateTextureAsset(
 	}
 
 	const FString ObjectPath = PackageName + TEXT(".") + AssetName;
-	const TStrongObjectPtr<UObject> ExistingObject(
-		StaticLoadObject(UObject::StaticClass(), nullptr, *ObjectPath));
+	const TStrongObjectPtr<UObject> ExistingObject =
+		FFoliageBakerAssetBuilder::LoadExistingAsset(PackageName, AssetName);
 	TStrongObjectPtr<UTexture2D> Texture;
 	if (Params.ExistingAssetPolicy
 		== EFoliageBakerExistingAssetPolicy::ReuseOrCreate)
@@ -2338,7 +2244,6 @@ TStrongObjectPtr<UMaterialInstanceConstant>
 	UMaterialInstanceConstant& TemplateMaterialInstance,
 	const TStrongObjectPtr<UTexture2D>& ColorAtlasTexture,
 	const TStrongObjectPtr<UTexture2D>& NormalAtlasTexture,
-	const TStrongObjectPtr<UTexture2D>& MixTexture,
 	FString& OutError)
 {
 	OutError.Reset();
@@ -2369,8 +2274,8 @@ TStrongObjectPtr<UMaterialInstanceConstant>
 	}
 	const FString ObjectPath = PackageName + TEXT(".") + AssetName;
 
-	const TStrongObjectPtr<UObject> ExistingObject(
-		StaticLoadObject(UObject::StaticClass(), nullptr, *ObjectPath));
+	const TStrongObjectPtr<UObject> ExistingObject =
+		FFoliageBakerAssetBuilder::LoadExistingAsset(PackageName, AssetName);
 	TStrongObjectPtr<UMaterialInstanceConstant> MaterialInstance;
 	if (Params.ExistingAssetPolicy
 		== EFoliageBakerExistingAssetPolicy::ReuseOrCreate)
@@ -2497,12 +2402,6 @@ TStrongObjectPtr<UMaterialInstanceConstant>
 			FMaterialParameterInfo(Params.NormalAtlasTextureParameterName),
 			NormalAtlasTexture.Get());
 	}
-	if (MixTexture)
-	{
-		MaterialInstance->SetTextureParameterValueEditorOnly(
-			FMaterialParameterInfo(Params.MixTextureParameterName),
-			MixTexture.Get());
-	}
 	if (Params.PRTShadowTexture.IsSet() && Params.PRTShadowTexture.GetValue())
 	{
 		MaterialInstance->SetTextureParameterValueEditorOnly(
@@ -2569,8 +2468,8 @@ TStrongObjectPtr<UStaticMesh>
 	}
 	const FString ObjectPath = PackageName + TEXT(".") + AssetName;
 
-	const TStrongObjectPtr<UObject> ExistingObject(
-		StaticLoadObject(UObject::StaticClass(), nullptr, *ObjectPath));
+	const TStrongObjectPtr<UObject> ExistingObject =
+		FFoliageBakerAssetBuilder::LoadExistingAsset(PackageName, AssetName);
 	TStrongObjectPtr<UStaticMesh> ProxyMesh;
 	if (Params.ExistingAssetPolicy
 		== EFoliageBakerExistingAssetPolicy::ReuseOrCreate)
@@ -2636,8 +2535,7 @@ TStrongObjectPtr<UStaticMesh>
 	const FName MaterialSlotName = ProxyMaterial.GetFName();
 	EnsureProxyMaterialSlot(
 		*ProxyMesh,
-		ProxyMaterial,
-		Params.MaterialSlotName);
+		ProxyMaterial);
 	EnsureAdditionalMaterialSlots(*ProxyMesh, Params.AdditionalMaterialSlots);
 	ProxyMesh->SetLightMapCoordinateIndex(0);
 	ProxyMesh->SetLightMapResolution(64);
@@ -2647,7 +2545,6 @@ TStrongObjectPtr<UStaticMesh>
 	PrepareMeshDescriptionMaterialSlotNames(
 		MeshDescriptionCopy,
 		MaterialSlotName,
-		Params.MaterialSlotName,
 		!Params.AdditionalMaterialSlots.IsEmpty());
 	if (MeshDescriptionCopy.NeedsCompact())
 	{
@@ -2726,8 +2623,6 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	{
 		PreservedBounds = SourceStaticMesh.GetExtendedBounds();
 	}
-	const bool bInsertingLOD =
-		Params.OutputMode == EFoliageBakerMeshAssetOutputMode::InsertIntoSourceMeshLOD;
 	const bool bReplacingLOD =
 		Params.OutputMode == EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD;
 	TSet<int32> ReplacedLODMaterialIndices;
@@ -2749,9 +2644,9 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	const bool bTrackGeneratedLOD =
 		OutLODIndex > 0
 		&& !Params.RebuildLODMetadataKey.IsNone();
-	const TArray<FGeneratedLODMetadataValue> GeneratedLODMetadataToUpdate =
-		bInsertingLOD || bReplacingLOD
-		? FindGeneratedLODMetadataAtOrAfter(SourceStaticMesh, OutLODIndex)
+	const TArray<FGeneratedLODMetadataValue> ReplacedLODMetadata =
+		bReplacingLOD
+		? FindGeneratedLODMetadataAt(SourceStaticMesh, OutLODIndex)
 		: TArray<FGeneratedLODMetadataValue>();
 	if (bTrackGeneratedLOD)
 	{
@@ -2759,14 +2654,11 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 			SourceStaticMesh,
 			Params.RebuildLODMetadataKey);
 	}
-	for (const FGeneratedLODMetadataValue& MetadataValue : GeneratedLODMetadataToUpdate)
+	for (const FGeneratedLODMetadataValue& MetadataValue : ReplacedLODMetadata)
 	{
-		if (bInsertingLOD || MetadataValue.LODIndex == OutLODIndex)
-		{
-			AssetTransaction.SnapshotMetadata(
-				SourceStaticMesh,
-				MetadataValue.Key);
-		}
+		AssetTransaction.SnapshotMetadata(
+			SourceStaticMesh,
+			MetadataValue.Key);
 	}
 
 	TObjectPtr<UAssetEditorSubsystem> AssetEditorSubsystem = GEditor
@@ -2810,10 +2702,6 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	{
 		SourceStaticMesh.AddSourceModel();
 	}
-	else if (bInsertingLOD)
-	{
-		InsertSourceModel(SourceStaticMesh, OutLODIndex);
-	}
 	if (!SourceStaticMesh.IsSourceModelValid(OutLODIndex))
 	{
 		OutError = FString::Printf(TEXT("Could not allocate source LOD %d on %s."), OutLODIndex, *SourceStaticMesh.GetName());
@@ -2825,7 +2713,6 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	PrepareMeshDescriptionMaterialSlotNames(
 		MeshDescriptionCopy,
 		MaterialSlotName,
-		Params.MaterialSlotName,
 		!Params.AdditionalMaterialSlots.IsEmpty());
 	if (MeshDescriptionCopy.NeedsCompact())
 	{
@@ -2840,8 +2727,7 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 
 	const int32 MaterialIndex = EnsureProxyMaterialSlot(
 		SourceStaticMesh,
-		ProxyMaterial,
-		Params.MaterialSlotName);
+		ProxyMaterial);
 	EnsureAdditionalMaterialSlots(SourceStaticMesh, Params.AdditionalMaterialSlots);
 	ClearSectionInfoForLOD(SourceStaticMesh, OutLODIndex);
 
@@ -2850,26 +2736,13 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	CommitParams.bUseHashAsGuid = false;
 	SourceStaticMesh.CommitMeshDescription(OutLODIndex, CommitParams);
 
-	const int32 AdjustedBaseLODModel = bInsertingLOD
-		&& Params.BaseLODModel >= OutLODIndex
-		? Params.BaseLODModel + 1
-		: Params.BaseLODModel;
 	ConfigureProxySourceModel(
 		SourceStaticMesh,
 		OutLODIndex,
 		Params.OutputMode == EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD || bReusingGeneratedLOD,
 		Params.bRecomputeNormals,
 		Params.bRecomputeTangents,
-		AdjustedBaseLODModel);
-	if (bInsertingLOD
-		&& SourceStaticMesh.IsSourceModelValid(OutLODIndex - 1)
-		&& SourceStaticMesh.IsSourceModelValid(OutLODIndex + 1))
-	{
-		const float PreviousScreenSize = SourceStaticMesh.GetSourceModel(OutLODIndex - 1).ScreenSize.Default;
-		const float NextScreenSize = SourceStaticMesh.GetSourceModel(OutLODIndex + 1).ScreenSize.Default;
-		SourceStaticMesh.GetSourceModel(OutLODIndex).ScreenSize.Default =
-			FMath::Clamp((PreviousScreenSize + NextScreenSize) * 0.5f, 0.01f, 0.99f);
-	}
+		Params.BaseLODModel);
 	KeepOnlyUVChannels(SourceStaticMesh, OutLODIndex, Params.DesiredUVChannelCount, false);
 
 	if (SourceStaticMesh.IsMeshDescriptionValid(OutLODIndex))
@@ -2898,27 +2771,13 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	}
 	SourceStaticMesh.MarkPackageDirty();
 
-	if (bInsertingLOD)
-	{
-		FMetaData& Metadata = SourceStaticMesh.GetPackage()->GetMetaData();
-		for (const FGeneratedLODMetadataValue& MetadataValue : GeneratedLODMetadataToUpdate)
-		{
-			Metadata.SetValue(
-				&SourceStaticMesh,
-				MetadataValue.Key,
-				*LexToString(MetadataValue.LODIndex + 1));
-		}
-	}
-	else if (bReplacingLOD)
+	if (bReplacingLOD)
 	{
 		// Clear previous feature ownership before assigning the replacement.
 		FMetaData& Metadata = SourceStaticMesh.GetPackage()->GetMetaData();
-		for (const FGeneratedLODMetadataValue& MetadataValue : GeneratedLODMetadataToUpdate)
+		for (const FGeneratedLODMetadataValue& MetadataValue : ReplacedLODMetadata)
 		{
-			if (MetadataValue.LODIndex == OutLODIndex)
-			{
-				Metadata.RemoveValue(&SourceStaticMesh, MetadataValue.Key);
-			}
+			Metadata.RemoveValue(&SourceStaticMesh, MetadataValue.Key);
 		}
 	}
 	if (bTrackGeneratedLOD)

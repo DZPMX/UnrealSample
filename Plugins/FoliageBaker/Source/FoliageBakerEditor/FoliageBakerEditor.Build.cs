@@ -19,12 +19,13 @@ public class FoliageBakerEditor : ModuleRules
 			new string[]
 			{
 				"InputCore",
+				"Json",
+				"JsonUtilities",
 				"MeshDescription",
 				"RenderCore",
 				"Slate",
 				"SlateCore",
 				"ToolMenus",
-				"Settings",
 				"StaticMeshDescription",
 				"PropertyEditor",
 				"EditorFramework",

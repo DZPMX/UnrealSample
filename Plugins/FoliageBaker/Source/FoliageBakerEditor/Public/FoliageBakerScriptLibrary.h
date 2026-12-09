@@ -1,0 +1,193 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+
+#include "FoliageBakerScriptLibrary.generated.h"
+
+class UFoliageBakerProxyBakeSettings;
+class UFoliageBakerTreeHierarchySettings;
+class UStaticMesh;
+
+/** The Proxy Bake feature pages of the Foliage Baker tool, in tab order. */
+UENUM(BlueprintType)
+enum class EFoliageBakerProxyFeatureKind : uint8
+{
+	Billboard,
+	CrossCards UMETA(DisplayName = "Cross Cards"),
+	Impostor,
+	MultiBillboard,
+	BillboardClouds
+};
+
+/** Where a scripted bake writes the generated proxy mesh: the choices of the Mesh Output dialog. */
+UENUM(BlueprintType)
+enum class EFoliageBakerScriptMeshOutput : uint8
+{
+	SeparateMeshAsset UMETA(DisplayName = "Create Separate Mesh Asset"),
+	AddToSourceMeshLODs UMETA(DisplayName = "Add To Source Mesh LODs"),
+	ReplaceLOD UMETA(DisplayName = "Replace LOD"),
+	ReplaceLastLOD UMETA(DisplayName = "Replace Last LOD")
+};
+
+/** What a scripted bake does with generated assets that already exist: the choices of the Existing Assets dialog. */
+UENUM(BlueprintType)
+enum class EFoliageBakerScriptExistingAssets : uint8
+{
+	UpdateExisting UMETA(DisplayName = "Update Existing"),
+	CreateNew UMETA(DisplayName = "Create New")
+};
+
+/** The answers a scripted bake gives up front in place of the output dialogs. They apply to every queued mesh. */
+USTRUCT(BlueprintType)
+struct FFoliageBakerScriptBakeOptions
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Foliage Baker")
+	EFoliageBakerScriptMeshOutput MeshOutput = EFoliageBakerScriptMeshOutput::SeparateMeshAsset;
+
+	/** The LOD that Replace LOD replaces. Unused by the other Mesh Output choices. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Foliage Baker")
+	int32 ReplaceLODIndex = 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Foliage Baker")
+	EFoliageBakerScriptExistingAssets ExistingAssets = EFoliageBakerScriptExistingAssets::UpdateExisting;
+};
+
+/** What a scripted bake, or one Data Bake step, did with one Static Mesh. */
+USTRUCT(BlueprintType)
+struct FFoliageBakerScriptMeshResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	TObjectPtr<UStaticMesh> StaticMesh;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	bool bSucceeded = false;
+
+	/** The bake report when the bake succeeded, otherwise why it failed. */
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	FString Report;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	TArray<TObjectPtr<UObject>> CreatedAssets;
+};
+
+/** One UV0 island of the leaf Material Section selected in Data Bake, with its leaf annotation. */
+USTRUCT(BlueprintType)
+struct FFoliageBakerScriptLeafIsland
+{
+	GENERATED_BODY()
+
+	/** The UV0 corners of the island's triangles, three per triangle. */
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	TArray<FVector2D> TriangleUVs;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	bool bHasPivot = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	FVector2D PivotUV = FVector2D::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	bool bHasTip = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	FVector2D TipUV = FVector2D::ZeroVector;
+};
+
+/**
+ * Script access to the Proxy Bake and Data Bake workflows of the Foliage Baker
+ * tool.
+ *
+ * Every function works on the tool's own state: the settings objects its
+ * panels edit, the mesh queue the Proxy Bake pages share, and the Data Bake
+ * panel. A bake function runs the code its button runs, so a script sees
+ * exactly what the panel would bake.
+ */
+UCLASS()
+class FOLIAGEBAKEREDITOR_API UFoliageBakerScriptLibrary final : public UBlueprintFunctionLibrary
+{
+	GENERATED_BODY()
+
+public:
+	/** The settings object the panel of this feature edits. A bake reads it as it is. */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
+	static UFoliageBakerProxyBakeSettings* GetPanelSettings(EFoliageBakerProxyFeatureKind Feature);
+
+	/** The Static Meshes in the Source Meshes queue shared by every feature page. */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
+	static TArray<UStaticMesh*> GetQueuedStaticMeshes();
+
+	/** Replaces the Source Meshes queue shared by every feature page. */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
+	static void SetQueuedStaticMeshes(const TArray<UStaticMesh*>& StaticMeshes);
+
+	/** The requirement that keeps this feature's Bake button disabled, or empty text when Bake can run. */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
+	static FText GetBakeBlocker(EFoliageBakerProxyFeatureKind Feature);
+
+	/**
+	 * Runs what this feature's Bake button runs on every queued Static Mesh.
+	 * Options answers the output dialogs up front, so none opens. Returns one
+	 * entry per mesh that reached a result; it is empty when the bake did not
+	 * start, and GetBakeBlocker then says why.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
+	static TArray<FFoliageBakerScriptMeshResult> BakeProxies(
+		EFoliageBakerProxyFeatureKind Feature,
+		const FFoliageBakerScriptBakeOptions& Options);
+
+	/**
+	 * The settings object the Data Bake panel edits: Pivot Hierarchy and Voxel
+	 * Resolution. Change the source mesh and LOD with SetDataBakeSource, which
+	 * also reloads the panel.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static UFoliageBakerTreeHierarchySettings* GetDataBakeSettings();
+
+	/**
+	 * Opens the tool on Data Bake and makes this Static Mesh LOD its source,
+	 * as picking them in the panel does. False when StaticMesh is null.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static bool SetDataBakeSource(UStaticMesh* StaticMesh, int32 SourceLODIndex);
+
+	/**
+	 * Selects the leaf Material Section of this material slot, as clicking its
+	 * row in the Leaf UV panel does. False when the source mesh has no such
+	 * slot or the tool has not been opened.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static bool SelectDataBakeLeafMaterial(int32 MaterialIndex);
+
+	/** The UV0 islands of the selected leaf Material Section, in the order the Leaf UV panel lists them. */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static TArray<FFoliageBakerScriptLeafIsland> GetDataBakeLeafIslands();
+
+	/**
+	 * Marks PivotUV and TipUV on one island, as selecting it and clicking both
+	 * points on the UV canvas does. False when a point is outside the island;
+	 * a point inside it is still stored.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static bool SetDataBakeLeafAnnotation(int32 IslandIndex, FVector2D PivotUV, FVector2D TipUV);
+
+	/** Clears PivotUV and TipUV from one island, as selecting it and clicking Clear Points does. */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static void ClearDataBakeLeafAnnotation(int32 IslandIndex);
+
+	/** Runs what the Analyze Hierarchy button runs. */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static FFoliageBakerScriptMeshResult AnalyzeDataBakeHierarchy();
+
+	/** Runs what the Resolve Leaves button runs. */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static FFoliageBakerScriptMeshResult ResolveDataBakeLeaves();
+
+	/** Runs what the Bake Wind Data button runs. CreatedAssets holds the wind data textures. */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static FFoliageBakerScriptMeshResult BakeWindData();
+};

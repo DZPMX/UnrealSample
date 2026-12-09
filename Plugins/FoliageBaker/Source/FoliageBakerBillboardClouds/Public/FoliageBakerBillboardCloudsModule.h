@@ -3,22 +3,23 @@
 #include "Modules/ModuleManager.h"
 #include "UObject/StrongObjectPtr.h"
 
-class FFoliageBakerFeatureController;
-class SWidget;
 class UFoliageBakerBillboardCloudsSettings;
+class UFoliageBakerSourceMeshQueue;
+struct FFoliageBakerProxyFeature;
 
 class FOLIAGEBAKERBILLBOARDCLOUDS_API FFoliageBakerBillboardCloudsModule final : public IModuleInterface
 {
 public:
 	virtual void ShutdownModule() override;
 
-	TSharedRef<SWidget> CreateFeaturePanel();
+	// Describes the BillboardClouds feature: the settings object its panel
+	// edits and how it bakes. MeshQueue is the Static Mesh queue shared by
+	// every Proxy Bake feature page.
+	FFoliageBakerProxyFeature MakeFeature(
+		const TStrongObjectPtr<UFoliageBakerSourceMeshQueue>& MeshQueue);
 
 private:
 	void EnsureToolSettings();
-	void Bake();
-	bool CanBake() const;
 
 	TStrongObjectPtr<UFoliageBakerBillboardCloudsSettings> ToolSettings;
-	TSharedPtr<FFoliageBakerFeatureController> FeatureController;
 };

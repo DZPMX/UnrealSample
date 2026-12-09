@@ -1,0 +1,79 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "UObject/StrongObjectPtr.h"
+#include "Widgets/DeclarativeSyntaxSupport.h"
+#include "Widgets/SCompoundWidget.h"
+
+class SFoliageBakerLeafUVPreview;
+class SFoliageBakerTreeHierarchyPreview;
+class UFoliageBakerTreeHierarchySettings;
+class UObject;
+class UStaticMesh;
+struct FFoliageBakerTreeHierarchyPreviewData;
+template <typename OptionType>
+class STreeView;
+
+// What one Data Bake step did: Analyze Hierarchy, Resolve Leaves or Bake Wind
+// Data.
+struct FFoliageBakerDataBakeStepResult
+{
+	bool bSucceeded = false;
+	// The step's report, or the requirement that kept the step from running.
+	FString Report;
+	TArray<TStrongObjectPtr<UObject>> CreatedAssets;
+};
+
+// The Data Bake page of the Foliage Baker tool: the source mesh inputs, the
+// three step buttons, the hierarchy view and the Leaf UV panel.
+class SFoliageBakerDataBakePanel final : public SCompoundWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SFoliageBakerDataBakePanel)
+	{
+	}
+		// The settings object this page edits. The editor module owns it, so
+		// scripts can reach it while the tool is closed.
+		SLATE_ARGUMENT(
+			TStrongObjectPtr<UFoliageBakerTreeHierarchySettings>,
+			Settings)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs);
+
+	// Makes this Static Mesh LOD the source, as picking them on the page does.
+	void SetSource(UStaticMesh& StaticMesh, int32 SourceLODIndex);
+	TSharedPtr<SFoliageBakerLeafUVPreview> GetLeafUVPreview() const;
+
+	// The requirement that keeps Analyze Hierarchy disabled, or empty text.
+	FText GetAnalyzeBlocker() const;
+	// The requirement that keeps Resolve Leaves and Bake Wind Data disabled,
+	// or empty text.
+	FText GetBakeBlocker() const;
+
+	// The three steps, as their buttons run them.
+	FFoliageBakerDataBakeStepResult AnalyzeTreeHierarchy();
+	FFoliageBakerDataBakeStepResult ResolveDataBakeLeafOwnership();
+	FFoliageBakerDataBakeStepResult BakeWindData();
+
+private:
+	bool CanAnalyzeTreeHierarchy() const;
+	bool CanResolveDataBakeLeafOwnership() const;
+	bool CanBakeWindData() const;
+	// The line under the step buttons: what is still missing, or what to do
+	// next when every step can run.
+	FText GetWorkflowHint() const;
+	void RefreshDataBakeSourceInput();
+	void HandleDataBakeLeafMaterialChanged(int32 LeafMaterialIndex);
+	void RefreshDataBakeBranchOptions();
+	void RefreshDataBakeBranchSelection();
+
+	TStrongObjectPtr<UFoliageBakerTreeHierarchySettings> DataBakeSettings;
+	TSharedPtr<SFoliageBakerTreeHierarchyPreview> DataBakePreview;
+	TSharedPtr<SFoliageBakerLeafUVPreview> DataBakeLeafUVPreview;
+	TSharedPtr<FFoliageBakerTreeHierarchyPreviewData> DataBakePreviewData;
+	TArray<TSharedPtr<int32>> DataBakeBranchOptions;
+	TMap<int32, TArray<TSharedPtr<int32>>> DataBakeBranchChildren;
+	TSet<int32> SelectedDataBakeBranchIDs;
+	TSharedPtr<STreeView<TSharedPtr<int32>>> DataBakeBranchList;
+};

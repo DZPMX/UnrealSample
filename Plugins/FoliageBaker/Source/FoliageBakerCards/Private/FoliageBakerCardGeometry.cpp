@@ -78,7 +78,7 @@ namespace UE::FoliageBaker::Cards::Geometry
 			TMap<int32, FPolygonGroupID> PolygonGroupByMaterialIndex;
 			TMap<FVector3f, FVertexID> VertexByPosition;
 			TSet<FName> UsedMaterialSlotNames;
-			UsedMaterialSlotNames.Add(TEXT("BillboardProxy"));
+			UsedMaterialSlotNames.Add(PlaneCover::ProxyPlaneMaterialSlotName);
 			if (!ProxyMaterial.GetFName().IsNone())
 			{
 				UsedMaterialSlotNames.Add(ProxyMaterial.GetFName());
@@ -269,84 +269,6 @@ namespace UE::FoliageBaker::Cards::Geometry
 		}
 		FStaticMeshOperations::ComputeTriangleTangentsAndNormals(InOutMeshDescription);
 		OutResult.MaterialSlots = MoveTemp(TrunkMaterialSlots);
-		return true;
-	}
-
-	bool BuildDoublePlanesTwoViewsOutput(
-		const FVector& OutputNormal,
-		const PlaneCover::FPlaneProxySettings& PlaneSettings,
-		const FFoliageBakerProxyGeometry& CaptureGeometry,
-		FMeshDescription& OutMeshDescription,
-		PlaneCover::FPlaneProxyMeshStats& OutStats,
-		FString& OutError)
-	{
-		if (CaptureGeometry.PlaneInfos.Num() != 2)
-		{
-			OutError = FString::Printf(
-				TEXT("Double Planes - Two Views Billboard requires exactly two captured planes, but %d were generated."),
-				CaptureGeometry.PlaneInfos.Num());
-			return false;
-		}
-
-		const FVector Normal = OutputNormal.GetSafeNormal();
-		const FVector AxisU = FVector::CrossProduct(FVector::UpVector, Normal).GetSafeNormal();
-		if (Normal.IsNearlyZero() || AxisU.IsNearlyZero())
-		{
-			OutError = TEXT("Double Planes - Two Views Billboard could not construct a horizontal output plane frame.");
-			return false;
-		}
-
-		// Runtime UV payloads are derived from a copy so capture metadata remains
-		// stable for atlas tiles and mip generation.
-		TArray<PlaneCover::FPlaneProxyPlaneInfo> OutputPlaneInfos = CaptureGeometry.PlaneInfos;
-		for (int32 PlaneIndex = 0; PlaneIndex < OutputPlaneInfos.Num(); ++PlaneIndex)
-		{
-			PlaneCover::FPlaneProxyPlaneInfo& OutputPlane = OutputPlaneInfos[PlaneIndex];
-			const FVector CaptureNormal = OutputPlane.Normal.GetSafeNormal();
-			if (CaptureNormal.IsNearlyZero())
-			{
-				OutError = FString::Printf(
-					TEXT("Double Planes - Two Views Billboard capture plane %d has an invalid direction."),
-					PlaneIndex);
-				return false;
-			}
-
-			for (int32 CornerIndex = 0; CornerIndex < 4; ++CornerIndex)
-			{
-				OutputPlane.BackAtlasUVs[CornerIndex] =
-					FVector2f(static_cast<float>(CaptureNormal.X), static_cast<float>(CaptureNormal.Y));
-			}
-			OutputPlane.bUseCustomAuxiliaryUV = true;
-			OutputPlane.AuxiliaryUV = FVector2f(static_cast<float>(PlaneIndex), 0.0f);
-
-			OutputPlane.Normal = Normal;
-			OutputPlane.Rho = 0.0;
-			OutputPlane.AxisU = AxisU;
-			OutputPlane.AxisV = FVector::UpVector;
-			OutputPlane.ShadingNormal = Normal;
-			const FVector PlaneOrigin = OutputPlane.Normal * OutputPlane.Rho;
-			OutputPlane.Corners[0] =
-				PlaneOrigin + OutputPlane.AxisU * OutputPlane.MinU + OutputPlane.AxisV * OutputPlane.MinV;
-			OutputPlane.Corners[1] =
-				PlaneOrigin + OutputPlane.AxisU * OutputPlane.MaxU + OutputPlane.AxisV * OutputPlane.MinV;
-			OutputPlane.Corners[2] =
-				PlaneOrigin + OutputPlane.AxisU * OutputPlane.MaxU + OutputPlane.AxisV * OutputPlane.MaxV;
-			OutputPlane.Corners[3] =
-				PlaneOrigin + OutputPlane.AxisU * OutputPlane.MinU + OutputPlane.AxisV * OutputPlane.MaxV;
-		}
-
-		OutStats = CaptureGeometry.Stats;
-		if (!PlaneCover::RebuildPlaneProxyMeshDescriptionFromPlaneInfos(
-			OutputPlaneInfos,
-			PlaneSettings,
-			OutMeshDescription,
-			OutStats,
-			OutError))
-		{
-			return false;
-		}
-		OutStats.AveragePlaneToShadingNormalDot = 1.0;
-		OutStats.AveragePlaneToShadingNormalAngleDegrees = 0.0;
 		return true;
 	}
 

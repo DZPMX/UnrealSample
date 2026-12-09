@@ -10,7 +10,6 @@ namespace UE::FoliageBaker::MaterialResolver
 	{
 		bool bColorAtlas = true;
 		bool bNormalAtlas = true;
-		bool bMix = false;
 		bool bMaterialScalarAverages = false;
 
 		bool HasAnyOutput() const;
@@ -68,7 +67,6 @@ namespace UE::FoliageBaker::MaterialResolver
 		FString& OutError);
 
 	FOLIAGEBAKERCORE_API FString BuildTrunkLeafMaterialAveragesReport(
-		bool bEnabled,
 		const FTrunkLeafMaterialAverages& Averages,
 		const FTrunkLeafMaterialParameterNames& ParameterNames);
 

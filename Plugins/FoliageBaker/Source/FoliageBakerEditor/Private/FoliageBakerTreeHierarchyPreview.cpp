@@ -19,6 +19,8 @@
 #include "StaticMeshAttributes.h"
 #include "UObject/StrongObjectPtr.h"
 
+#define LOCTEXT_NAMESPACE "SFoliageBakerTreeHierarchyPreview"
+
 namespace
 {
 	constexpr double MinimumPreviewRadius = 1.0;
@@ -468,7 +470,9 @@ public:
 		FEditorViewportClient::DrawCanvas(InViewport, View, Canvas);
 		const FText HeaderText = PreviewData.IsValid()
 			? FText::FromString(PreviewData->AssetName)
-			: FText::FromString(TEXT("Analyze a Static Mesh to preview its trunk and branches."));
+			: LOCTEXT(
+				"HierarchyPreviewEmptyHeader",
+				"Analyze a Static Mesh to preview its trunk and branches.");
 		FCanvasTextItem HeaderItem(
 			FVector2D(10.0, 10.0),
 			HeaderText,
@@ -622,3 +626,5 @@ SFoliageBakerTreeHierarchyPreview::MakeEditorViewportClient()
 		SharedThis(this));
 	return ViewportClient.ToSharedRef();
 }
+
+#undef LOCTEXT_NAMESPACE

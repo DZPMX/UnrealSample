@@ -134,8 +134,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 					|| Result.BaseColor.Num() == ExpectedPixelCount)
 				&& (!OutputSelection.bNormalAtlas
 					|| Result.ObjectSpaceNormal.Num() == ExpectedPixelCount)
-				&& (!OutputSelection.bMix
-					|| Result.PackedMix.Num() == ExpectedPixelCount)
 				&& (!OutputSelection.bMaterialScalarAverages
 					|| (Result.Roughness.Num() == ExpectedPixelCount
 						&& Result.Specular.Num() == ExpectedPixelCount)))
@@ -145,7 +143,7 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 
 			OutError = FString::Printf(
 				TEXT("%s depth-correct tile returned invalid sizes for plane %d (%s): ")
-				TEXT("base=%d, id=%d, normal=%d, mix=%d, roughness=%d, ")
+				TEXT("base=%d, id=%d, normal=%d, roughness=%d, ")
 				TEXT("specular=%d, expected=%d."),
 				*DiagnosticName,
 				PlaneInfo.SourcePlaneIndex,
@@ -153,7 +151,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 				Result.BaseColor.Num(),
 				Result.SourceTriangleIdAndDepth.Num(),
 				Result.ObjectSpaceNormal.Num(),
-				Result.PackedMix.Num(),
 				Result.Roughness.Num(),
 				Result.Specular.Num(),
 				ExpectedPixelCount);
@@ -209,7 +206,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 					GeometryMinVToTextureMaxV;
 			TileRequest.bBakeBaseColor = Policy.OutputSelection.bColorAtlas;
 			TileRequest.bBakeObjectSpaceNormal = Policy.OutputSelection.bNormalAtlas;
-			TileRequest.bBakePackedMix = Policy.OutputSelection.bMix;
 			TileRequest.bBakeRoughnessSpecular =
 				Policy.OutputSelection.bMaterialScalarAverages;
 			TileRequest.Materials.Reserve(MaterialIndices.Num());
@@ -434,11 +430,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 								TileResult.SourceTriangleIdAndDepth[TilePixelIndex].A);
 						Context.NormalCoverage[AtlasPixelIndex] = true;
 					}
-					if (Policy.OutputSelection.bMix)
-					{
-						Context.OutResult.MixPixels[AtlasPixelIndex] =
-							TileResult.PackedMix[TilePixelIndex];
-					}
 					if (Policy.PRTShadow.IsSet())
 					{
 						const FVector SourcePosition = PRTShadow::ReconstructReceiverPosition(
@@ -558,10 +549,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 					Atlas::EncodeUnitFloat(0.5f)),
 				AtlasPixelCount);
 		}
-		if (Policy.OutputSelection.bMix)
-		{
-			OutResult.MixPixels.Init(FColor(255, 128, 0, 0), AtlasPixelCount);
-		}
 		if (Policy.PRTShadow.IsSet())
 		{
 			OutResult.PRTShadowPixels.Init(PRTShadow::UnoccludedCoefficients, AtlasPixelCount);
@@ -676,16 +663,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 				}
 			}
 		}
-		if (Policy.OutputSelection.bMix)
-		{
-			Atlas::FillTransparentRGBInsideTiles(
-				OutResult.MixPixels,
-				Stats.Width,
-				Stats.Height,
-				PlaneInfos,
-				AtlasCoverage,
-				true);
-		}
 		if (Policy.PRTShadow.IsSet())
 		{
 			Atlas::FillTransparentRGBInsideTiles(
@@ -725,7 +702,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		CropPolicy.OutputSelection = MaterialResolver::FMaterialOutputSelection();
 		CropPolicy.OutputSelection.bColorAtlas = true;
 		CropPolicy.OutputSelection.bNormalAtlas = false;
-		CropPolicy.OutputSelection.bMix = false;
 		CropPolicy.OutputSelection.bMaterialScalarAverages = false;
 		CropPolicy.DiagnosticName =
 			GetDiagnosticName(Policy) + TEXT(" target-density alpha crop prepass");

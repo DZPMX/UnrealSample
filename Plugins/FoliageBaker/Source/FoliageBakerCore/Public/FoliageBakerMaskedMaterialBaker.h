@@ -93,7 +93,6 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerDepthCorrectTileRequest
 	bool bFlipProjectionV = false;
 	bool bBakeBaseColor = true;
 	bool bBakeObjectSpaceNormal = true;
-	bool bBakePackedMix = false;
 	bool bBakeRoughnessSpecular = false;
 };
 
@@ -101,7 +100,6 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerDepthCorrectTileResult
 {
 	TArray<FColor> BaseColor;
 	TArray<FColor> ObjectSpaceNormal;
-	TArray<FColor> PackedMix;
 	TArray<FColor> Roughness;
 	TArray<FColor> Specular;
 	// RGB: one-based source triangle ID; A: source-bounds linear depth, near 1 / far 0.
@@ -120,7 +118,7 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerFixedFrameWPOResult
 /**
  * Renders projected material data through the source material's real masked
  * base-pass path. The output modes therefore use the real OpacityMask graph,
- * OpacityMaskClipValue, EarlyOpacityMask custom output, two-sided facing and
+ * OpacityMaskClipValue, two-sided facing and
  * World Position Offset. Bake GameTime and RealTime are fixed at zero, while
  * material Displacement remains disabled.
  *

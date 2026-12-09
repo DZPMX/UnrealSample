@@ -1,5 +1,6 @@
 #include "FoliageBakerTreeHierarchyBaker.h"
 #include "FoliageBakerAssetBuilder.h"
+#include "FoliageBakerBakeReport.h"
 #include "FoliageBakerTreeSkeleton.h"
 
 #include "Algo/Reverse.h"
@@ -1162,10 +1163,7 @@ FFoliageBakerTreeHierarchyBaker::Analyze(
 	FString Error;
 	if (!ReadTriangles(StaticMesh, SourceMeshDescription, Triangles, Error))
 	{
-		Result.Report = FString::Printf(
-			TEXT("%s\n  failed: %s"),
-			*StaticMesh.GetName(),
-			*Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
 		return Result;
 	}
 
@@ -1274,10 +1272,7 @@ FFoliageBakerTreeHierarchyBaker::Analyze(
 		*Skeleton.Report);
 	if (!Skeleton.bSucceeded)
 	{
-		Result.Report = FString::Printf(
-			TEXT("%s\n  failed: %s"),
-			*StaticMesh.GetName(),
-			*Skeleton.Report);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Skeleton.Report);
 		return Result;
 	}
 	for (const FFoliageBakerTreeSkeletonEdge& Edge : Skeleton.Edges)
@@ -1382,10 +1377,7 @@ FFoliageBakerTreeHierarchyBaker::ResolveLeafOwnership(
 	FString Error;
 	if (!ReadTriangles(StaticMesh, SourceMeshDescription, Triangles, Error))
 	{
-		Result.Report = FString::Printf(
-			TEXT("%s\n  failed: %s"),
-			*StaticMesh.GetName(),
-			*Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
 		return Result;
 	}
 
@@ -1657,8 +1649,10 @@ namespace
 			StaticMesh.GetOutermost()->GetName());
 		const FString PackageName = PackagePath + TEXT("/") + AssetName;
 		const FString ObjectPath = PackageName + TEXT(".") + AssetName;
-		const TStrongObjectPtr<UObject> ExistingObject(
-			StaticLoadObject(UObject::StaticClass(), nullptr, *ObjectPath));
+		const TStrongObjectPtr<UObject> ExistingObject =
+			FFoliageBakerAssetBuilder::LoadExistingAsset(
+				PackageName,
+				AssetName);
 		TStrongObjectPtr<UTexture2D> Texture(
 			Cast<UTexture2D>(ExistingObject.Get()));
 		if (ExistingObject && !Texture)
@@ -1744,10 +1738,7 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 	FString Error;
 	if (!ReadTriangles(StaticMesh, SourceMeshDescription, Triangles, Error))
 	{
-		Result.Report = FString::Printf(
-			TEXT("%s\n  failed: %s"),
-			*StaticMesh.GetName(),
-			*Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
 		return Result;
 	}
 	const TVertexAttributesConstRef<FVector3f> VertexPositions =
@@ -1938,10 +1929,7 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 	FFoliageBakerAssetTransaction AssetTransaction;
 	if (!AssetTransaction.Snapshot(StaticMesh, Error))
 	{
-		Result.Report = FString::Printf(
-			TEXT("%s\n  failed: %s"),
-			*StaticMesh.GetName(),
-			*Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
 		return Result;
 	}
 
@@ -1953,10 +1941,7 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 			Error);
 	if (!PivotPositionTexture)
 	{
-		Result.Report = FString::Printf(
-			TEXT("%s\n  failed: %s"),
-			*StaticMesh.GetName(),
-			*Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
 		return Result;
 	}
 	PivotPositionTexture->PreEditChange(nullptr);
@@ -1982,10 +1967,7 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 			Error);
 	if (!PivotAxisTexture)
 	{
-		Result.Report = FString::Printf(
-			TEXT("%s\n  failed: %s"),
-			*StaticMesh.GetName(),
-			*Error);
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
 		return Result;
 	}
 	PivotAxisTexture->PreEditChange(nullptr);
@@ -2053,21 +2035,21 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 		if (LODIndex != SourceLODIndex
 			&& StaticMesh.IsMeshDescriptionValid(LODIndex))
 		{
-			const FMeshDescription& OtherMeshDescription =
+			// Hierarchy ownership exists only for the analyzed source LOD. Every
+			// other LOD follows the root bone so the wind material never reads a
+			// stale UV1, such as a previous lightmap channel, as a bone texel.
+			StaticMesh.ModifyMeshDescription(LODIndex);
+			FMeshDescription& OtherMeshDescription =
 				*StaticMesh.GetMeshDescription(LODIndex);
-			const TVertexInstanceAttributesConstRef<FVector2f> OtherUVs =
-				FStaticMeshConstAttributes(OtherMeshDescription)
-					.GetVertexInstanceUVs();
-			if (OtherUVs.GetNumChannels() < 2)
+			TVertexInstanceAttributesRef<FVector2f> OtherUVs =
+				FStaticMeshAttributes(OtherMeshDescription).GetVertexInstanceUVs();
+			OtherUVs.SetNumChannels(FMath::Max(OtherUVs.GetNumChannels(), 2));
+			for (const FVertexInstanceID VertexInstanceID :
+				OtherMeshDescription.VertexInstances().GetElementIDs())
 			{
-				StaticMesh.ModifyMeshDescription(LODIndex);
-				FMeshDescription& MutableOtherMeshDescription =
-					*StaticMesh.GetMeshDescription(LODIndex);
-				FStaticMeshAttributes(MutableOtherMeshDescription)
-					.GetVertexInstanceUVs()
-					.SetNumChannels(2);
-				MeshDescriptionLODIndicesToCommit.Add(LODIndex);
+				OtherUVs.Set(VertexInstanceID, 1, RootBoneUV);
 			}
+			MeshDescriptionLODIndicesToCommit.Add(LODIndex);
 		}
 
 		FStaticMeshSourceModel& SourceModel =
@@ -2098,7 +2080,7 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 	Result.PivotPositionTexturePath = PivotPositionTexture->GetPathName();
 	Result.PivotAxisTexturePath = PivotAxisTexture->GetPathName();
 	Result.Report = FString::Printf(
-		TEXT("%s\n  baked LOD %d wind data: UV1 bone texel centers, %d linked bone record(s) (%d trunk/branch, %d leaf), %d source triangle(s) without hierarchy ownership mapped to trunk BoneID 0. Every source LOD generates lightmap UVs from UV0 into UV2, and the lightmap coordinate index is fixed to UV2 so UV1 remains dedicated to wind data.\n  PivPos: %s (%dx%d RGBA16F; RGB object-space centimeters, A raw half bits = ParentID + 1024).\n  PivAxis: %s (%dx%d RGBA8; RGB = Axis * 0.5 + 0.5, A * %.0f cm = geometry projection span). Material control length must decode A * %.0f m, preserving the reference 6.25x geometry-span ratio before clamping. Maximum geometry projection span %.3f cm; %d bone record(s) saturated at the %.0f cm encoding range. RGBA8 length step %.3f cm, maximum rounding error %.3f cm."),
+		TEXT("%s\n  baked LOD %d wind data: UV1 bone texel centers, %d linked bone record(s) (%d trunk/branch, %d leaf), %d source triangle(s) without hierarchy ownership mapped to trunk BoneID 0; every other source LOD maps UV1 to root BoneID 0. Every source LOD generates lightmap UVs from UV0 into UV2, and the lightmap coordinate index is fixed to UV2 so UV1 remains dedicated to wind data.\n  PivPos: %s (%dx%d RGBA16F; RGB object-space centimeters, A raw half bits = ParentID + 1024).\n  PivAxis: %s (%dx%d RGBA8; RGB = Axis * 0.5 + 0.5, A * %.0f cm = geometry projection span). Material control length must decode A * %.0f m, preserving the reference 6.25x geometry-span ratio before clamping. Maximum geometry projection span %.3f cm; %d bone record(s) saturated at the %.0f cm encoding range. RGBA8 length step %.3f cm, maximum rounding error %.3f cm."),
 		*StaticMesh.GetName(),
 		SourceLODIndex,
 		Result.BoneRecordCount,

@@ -886,6 +886,24 @@ void SFoliageBakerLeafUVPreview::Construct(const FArguments& InArgs)
 			.AutoHeight()
 			.Padding(2.0f, 3.0f, 2.0f, 0.0f)
 			[
+				SNew(SBox)
+				.Visibility_Lambda(
+					[this]()
+					{
+						return SelectedMaterialIndex == INDEX_NONE
+							? EVisibility::Collapsed
+							: EVisibility::Visible;
+					})
+				[
+					FoliageBakerToolChrome::MakeMuted(
+						TAttribute<FText>::CreateLambda(
+							[this]() { return GetAnnotationStorageText(); }))
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(2.0f, 3.0f, 2.0f, 0.0f)
+			[
 				FoliageBakerToolChrome::MakeMuted(
 					TAttribute<FText>::CreateLambda(
 						[this]() { return GetStatusText(); }))
@@ -911,6 +929,7 @@ void SFoliageBakerLeafUVPreview::SetSourceMesh(
 	ResolvedLeafClusters.Reset();
 	bLeafOwnershipDirty = true;
 	SelectedMaterialIndex = INDEX_NONE;
+	LoadSelectedLeafMaterialAnnotations();
 	SelectedIslandIndex = INDEX_NONE;
 	SelectedIslandIndices.Reset();
 	UVViewPan = FVector2f::ZeroVector;
@@ -1008,6 +1027,33 @@ const TArray<FFoliageBakerResolvedLeafCluster>&
 SFoliageBakerLeafUVPreview::GetResolvedLeafClusters() const
 {
 	return ResolvedLeafClusters;
+}
+
+bool SFoliageBakerLeafUVPreview::SelectMaterialSection(
+	const int32 MaterialIndex)
+{
+	if (!MaterialSectionList.IsValid())
+	{
+		return false;
+	}
+	for (const TSharedPtr<FFoliageBakerLeafUVMaterialSectionOption>& Option :
+		MaterialSectionOptions)
+	{
+		if (Option.IsValid() && Option->MaterialIndex == MaterialIndex)
+		{
+			MaterialSectionList->SetSelection(
+				Option,
+				ESelectInfo::OnMouseClick);
+			return true;
+		}
+	}
+	return false;
+}
+
+const TArray<FFoliageBakerLeafUVIsland>&
+SFoliageBakerLeafUVPreview::GetUVIslands() const
+{
+	return UVIslands;
 }
 
 void SFoliageBakerLeafUVPreview::RebuildMaterialSectionOptions()
@@ -1335,6 +1381,9 @@ void SFoliageBakerLeafUVPreview::RebuildUVIslands()
 			TriangleSignaturesByIsland[IslandIndex],
 			TEXT(";"));
 		UVIslands[IslandIndex].Signature = CanonicalIslandSignature;
+		UVIslands[IslandIndex].AnnotationKey =
+			FFoliageBakerLeafAnnotationStore::MakeIslandKey(
+				CanonicalIslandSignature);
 	}
 	UVIslands.Sort(
 		[](const FFoliageBakerLeafUVIsland& First,
@@ -1383,6 +1432,7 @@ void SFoliageBakerLeafUVPreview::HandleMaterialSectionSelectionChanged(
 	SelectedMaterialIdentity = Option.IsValid()
 		? Option->MaterialIdentity
 		: FString();
+	LoadSelectedLeafMaterialAnnotations();
 	PreviewData.Reset();
 	ResolvedLeafClusters.Reset();
 	bLeafOwnershipDirty = true;
@@ -1478,11 +1528,11 @@ TSharedRef<ITableRow> SFoliageBakerLeafUVPreview::GenerateIslandRow(
 	if (IslandIndex.IsValid() && UVIslands.IsValidIndex(*IslandIndex))
 	{
 		const FFoliageBakerLeafUVIsland& Island = UVIslands[*IslandIndex];
-		const FString AnnotationKey = MakeAnnotationKey(Island);
-		const bool bHasAnnotation = AnnotationsByKey.Contains(AnnotationKey);
-		const FFoliageBakerLeafUVAnnotation Annotation = bHasAnnotation
-			? AnnotationsByKey.FindRef(AnnotationKey)
-			: FFoliageBakerLeafUVAnnotation();
+		const TOptional<FFoliageBakerLeafUVAnnotation> StoredAnnotation =
+			FindAnnotation(*IslandIndex);
+		const bool bHasAnnotation = StoredAnnotation.IsSet();
+		const FFoliageBakerLeafUVAnnotation Annotation =
+			StoredAnnotation.Get(FFoliageBakerLeafUVAnnotation());
 		FString MarkerState;
 		if (bHasAnnotation && Annotation.bHasPivot && Annotation.bHasTip)
 		{
@@ -1606,16 +1656,25 @@ FReply SFoliageBakerLeafUVPreview::ClearSelectedAnnotation()
 	{
 		if (UVIslands.IsValidIndex(IslandIndex))
 		{
-			ClearedCount += AnnotationsByKey.Remove(
-				MakeAnnotationKey(UVIslands[IslandIndex]));
+			ClearedCount +=
+				SelectedLeafMaterialAnnotations.AnnotationsByIslandKey.Remove(
+					UVIslands[IslandIndex].AnnotationKey);
 		}
+	}
+	if (ClearedCount == 0)
+	{
+		StatusText = LOCTEXT(
+			"LeafUVNoPointsToClear",
+			"The selected island(s) have no PivotUV or TipUV to clear.");
+		InvalidatePreview();
+		return FReply::Handled();
 	}
 	if (IslandList.IsValid())
 	{
 		IslandList->RequestListRefresh();
 	}
-	InvalidatePreview();
 	MarkLeafOwnershipDirty();
+	SaveSelectedLeafMaterialAnnotations();
 	StatusText = FText::Format(
 		LOCTEXT(
 			"LeafUVPointsCleared",
@@ -1632,25 +1691,23 @@ FReply SFoliageBakerLeafUVPreview::ResolveLeafOwnership()
 	}
 
 	TArray<FFoliageBakerLeafTemplateAnnotation> CompleteAnnotations;
-	for (const FFoliageBakerLeafUVIsland& Island : UVIslands)
+	for (int32 IslandIndex = 0; IslandIndex < UVIslands.Num(); ++IslandIndex)
 	{
-		const FString AnnotationKey = MakeAnnotationKey(Island);
-		if (!AnnotationsByKey.Contains(AnnotationKey))
+		const TOptional<FFoliageBakerLeafUVAnnotation> Annotation =
+			FindAnnotation(IslandIndex);
+		if (!Annotation.IsSet()
+			|| !Annotation.GetValue().bHasPivot
+			|| !Annotation.GetValue().bHasTip)
 		{
 			continue;
 		}
-		const FFoliageBakerLeafUVAnnotation& Annotation =
-			AnnotationsByKey.FindChecked(AnnotationKey);
-		if (!Annotation.bHasPivot || !Annotation.bHasTip)
-		{
-			continue;
-		}
+		const FFoliageBakerLeafUVIsland& Island = UVIslands[IslandIndex];
 		FFoliageBakerLeafTemplateAnnotation& CompleteAnnotation =
 			CompleteAnnotations.AddDefaulted_GetRef();
 		CompleteAnnotation.UVIslandSignature = Island.Signature;
 		CompleteAnnotation.TriangleSignatures = Island.TriangleSignatures;
-		CompleteAnnotation.PivotUV = Annotation.PivotUV;
-		CompleteAnnotation.TipUV = Annotation.TipUV;
+		CompleteAnnotation.PivotUV = Annotation.GetValue().PivotUV;
+		CompleteAnnotation.TipUV = Annotation.GetValue().TipUV;
 	}
 
 	const UStaticMesh& StaticMesh = *SourceStaticMesh.Get();
@@ -1680,7 +1737,7 @@ FReply SFoliageBakerLeafUVPreview::HideSelectedIslands()
 	{
 		if (UVIslands.IsValidIndex(IslandIndex))
 		{
-			HiddenIslandKeys.Add(MakeAnnotationKey(UVIslands[IslandIndex]));
+			HiddenIslandKeys.Add(MakeHiddenIslandKey(UVIslands[IslandIndex]));
 		}
 	}
 	SelectedIslandIndices.Reset();
@@ -1708,7 +1765,7 @@ FReply SFoliageBakerLeafUVPreview::HideCompletedIslands()
 			&& Annotation.GetValue().bHasPivot
 			&& Annotation.GetValue().bHasTip)
 		{
-			HiddenIslandKeys.Add(MakeAnnotationKey(UVIslands[IslandIndex]));
+			HiddenIslandKeys.Add(MakeHiddenIslandKey(UVIslands[IslandIndex]));
 			SelectedIslandIndices.Remove(IslandIndex);
 			++HiddenCount;
 		}
@@ -1741,7 +1798,7 @@ FReply SFoliageBakerLeafUVPreview::ShowAllIslands()
 	int32 ShownCount = 0;
 	for (const FFoliageBakerLeafUVIsland& Island : UVIslands)
 	{
-		ShownCount += HiddenIslandKeys.Remove(MakeAnnotationKey(Island));
+		ShownCount += HiddenIslandKeys.Remove(MakeHiddenIslandKey(Island));
 	}
 	RefreshVisibleIslandOptions();
 	InvalidatePreview();
@@ -1776,13 +1833,24 @@ void SFoliageBakerLeafUVPreview::HandleCanvasClick(
 		SelectIsland(FindIslandAtUV(UV), bAddToSelection);
 		return;
 	}
+	StoreLeafPointOnSelection(
+		EditMode == EFoliageBakerLeafUVEditMode::SetPivot
+			? EFoliageBakerLeafUVPoint::Pivot
+			: EFoliageBakerLeafUVPoint::Tip,
+		UV);
+}
+
+int32 SFoliageBakerLeafUVPreview::StoreLeafPointOnSelection(
+	const EFoliageBakerLeafUVPoint Point,
+	const FVector2f& UV)
+{
 	if (SelectedIslandIndices.IsEmpty())
 	{
 		StatusText = LOCTEXT(
 			"LeafUVNoSelectionForPoint",
 			"Select one or more UV0 islands before setting PivotUV or TipUV.");
 		InvalidatePreview();
-		return;
+		return 0;
 	}
 	int32 UpdatedCount = 0;
 	int32 FirstUpdatedIslandIndex = INDEX_NONE;
@@ -1794,7 +1862,7 @@ void SFoliageBakerLeafUVPreview::HandleCanvasClick(
 		}
 		FFoliageBakerLeafUVAnnotation& Annotation =
 			FindOrAddAnnotation(IslandIndex);
-		if (EditMode == EFoliageBakerLeafUVEditMode::SetPivot)
+		if (Point == EFoliageBakerLeafUVPoint::Pivot)
 		{
 			Annotation.PivotUV = UV;
 			Annotation.bHasPivot = true;
@@ -1816,12 +1884,6 @@ void SFoliageBakerLeafUVPreview::HandleCanvasClick(
 	{
 		SelectedIslandIndex = FirstUpdatedIslandIndex;
 	}
-	if (IslandList.IsValid())
-	{
-		IslandList->RequestListRefresh();
-	}
-	InvalidatePreview();
-	MarkLeafOwnershipDirty();
 	if (UpdatedCount == 0)
 	{
 		StatusText = FText::Format(
@@ -1830,19 +1892,27 @@ void SFoliageBakerLeafUVPreview::HandleCanvasClick(
 				"No selected island covers UV0 ({0}, {1}); no PivotUV or TipUV value was changed."),
 			FText::AsNumber(UV.X),
 			FText::AsNumber(UV.Y));
-		return;
+		InvalidatePreview();
+		return 0;
 	}
+	if (IslandList.IsValid())
+	{
+		IslandList->RequestListRefresh();
+	}
+	MarkLeafOwnershipDirty();
+	SaveSelectedLeafMaterialAnnotations();
 	StatusText = FText::Format(
 		LOCTEXT(
 			"LeafUVPointStored",
 			"Stored {0} at ({1}, {2}) for {3} of {4} selected island(s); islands not covering the click were unchanged."),
-		EditMode == EFoliageBakerLeafUVEditMode::SetPivot
+		Point == EFoliageBakerLeafUVPoint::Pivot
 			? LOCTEXT("LeafUVPivotName", "PivotUV")
 			: LOCTEXT("LeafUVTipName", "TipUV"),
 		FText::AsNumber(UV.X),
 		FText::AsNumber(UV.Y),
 		FText::AsNumber(UpdatedCount),
 		FText::AsNumber(SelectedIslandIndices.Num()));
+	return UpdatedCount;
 }
 
 void SFoliageBakerLeafUVPreview::HandleCanvasBoxSelection(
@@ -2078,7 +2148,7 @@ bool SFoliageBakerLeafUVPreview::IsIslandHidden(
 {
 	return UVIslands.IsValidIndex(IslandIndex)
 		&& HiddenIslandKeys.Contains(
-			MakeAnnotationKey(UVIslands[IslandIndex]));
+			MakeHiddenIslandKey(UVIslands[IslandIndex]));
 }
 
 TOptional<FFoliageBakerLeafUVAnnotation>
@@ -2088,10 +2158,12 @@ SFoliageBakerLeafUVPreview::FindAnnotation(const int32 IslandIndex) const
 	{
 		return {};
 	}
-	const FString AnnotationKey = MakeAnnotationKey(UVIslands[IslandIndex]);
-	return AnnotationsByKey.Contains(AnnotationKey)
+	const FString& AnnotationKey = UVIslands[IslandIndex].AnnotationKey;
+	const TMap<FString, FFoliageBakerLeafUVAnnotation>& Annotations =
+		SelectedLeafMaterialAnnotations.AnnotationsByIslandKey;
+	return Annotations.Contains(AnnotationKey)
 		? TOptional<FFoliageBakerLeafUVAnnotation>(
-			AnnotationsByKey.FindRef(AnnotationKey))
+			Annotations.FindRef(AnnotationKey))
 		: TOptional<FFoliageBakerLeafUVAnnotation>();
 }
 
@@ -2104,11 +2176,99 @@ SFoliageBakerLeafUVPreview::FindSelectedAnnotation() const
 FFoliageBakerLeafUVAnnotation&
 SFoliageBakerLeafUVPreview::FindOrAddAnnotation(const int32 IslandIndex)
 {
-	return AnnotationsByKey.FindOrAdd(
-		MakeAnnotationKey(UVIslands[IslandIndex]));
+	return SelectedLeafMaterialAnnotations.AnnotationsByIslandKey.FindOrAdd(
+		UVIslands[IslandIndex].AnnotationKey);
 }
 
-FString SFoliageBakerLeafUVPreview::MakeAnnotationKey(
+void SFoliageBakerLeafUVPreview::LoadSelectedLeafMaterialAnnotations()
+{
+	SelectedLeafMaterial.Reset();
+	SelectedLeafMaterialAnnotations = FFoliageBakerLeafMaterialAnnotations();
+	if (!SourceStaticMesh.IsValid())
+	{
+		return;
+	}
+	const TArray<FStaticMaterial>& StaticMaterials =
+		SourceStaticMesh->GetStaticMaterials();
+	if (!StaticMaterials.IsValidIndex(SelectedMaterialIndex))
+	{
+		return;
+	}
+	SelectedLeafMaterial =
+		StaticMaterials[SelectedMaterialIndex].MaterialInterface;
+	if (SelectedLeafMaterial.IsValid())
+	{
+		SelectedLeafMaterialAnnotations =
+			FFoliageBakerLeafAnnotationStore::Load(*SelectedLeafMaterial);
+	}
+}
+
+void SFoliageBakerLeafUVPreview::SaveSelectedLeafMaterialAnnotations()
+{
+	if (SelectedLeafMaterial.IsValid())
+	{
+		FFoliageBakerLeafAnnotationStore::Save(
+			*SelectedLeafMaterial,
+			SelectedLeafMaterialAnnotations);
+	}
+}
+
+void SFoliageBakerLeafUVPreview::ReloadSelectedLeafMaterialAnnotations()
+{
+	if (!SelectedLeafMaterial.IsValid())
+	{
+		return;
+	}
+	FFoliageBakerLeafMaterialAnnotations StoredAnnotations =
+		FFoliageBakerLeafAnnotationStore::Load(*SelectedLeafMaterial);
+	if (StoredAnnotations == SelectedLeafMaterialAnnotations)
+	{
+		return;
+	}
+	SelectedLeafMaterialAnnotations = MoveTemp(StoredAnnotations);
+	if (IslandList.IsValid())
+	{
+		IslandList->RequestListRefresh();
+	}
+	MarkLeafOwnershipDirty();
+}
+
+void SFoliageBakerLeafUVPreview::PostUndo(const bool bSuccess)
+{
+	(void)bSuccess;
+	ReloadSelectedLeafMaterialAnnotations();
+}
+
+void SFoliageBakerLeafUVPreview::PostRedo(const bool bSuccess)
+{
+	(void)bSuccess;
+	ReloadSelectedLeafMaterialAnnotations();
+}
+
+FText SFoliageBakerLeafUVPreview::GetAnnotationStorageText() const
+{
+	if (!SelectedLeafMaterial.IsValid())
+	{
+		return LOCTEXT(
+			"LeafUVAnnotationsNotKept",
+			"Leaf annotations: this Material Section has no material, so they last only while it stays selected.");
+	}
+	const FText MaterialName =
+		FText::FromString(SelectedLeafMaterial->GetName());
+	return SelectedLeafMaterial->GetPackage()->IsDirty()
+		? FText::Format(
+			LOCTEXT(
+				"LeafUVAnnotationsKeptInUnsavedMaterial",
+				"Leaf annotations: kept in material {0}, which has unsaved changes. Save it to keep them."),
+			MaterialName)
+		: FText::Format(
+			LOCTEXT(
+				"LeafUVAnnotationsKeptInMaterial",
+				"Leaf annotations: kept in material {0}."),
+			MaterialName);
+}
+
+FString SFoliageBakerLeafUVPreview::MakeHiddenIslandKey(
 	const FFoliageBakerLeafUVIsland& Island) const
 {
 	const FString SourceIdentity = SourceStaticMesh.IsValid()

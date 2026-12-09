@@ -12,6 +12,7 @@ public class FoliageBakerImpostor : ModuleRules
 				"Core",
 				"CoreUObject",
 				"FoliageBakerCore",
+				"FoliageBakerEditorCommon",
 			}
 		);
 
@@ -19,7 +20,6 @@ public class FoliageBakerImpostor : ModuleRules
 			new string[]
 			{
 				"Engine",
-				"FoliageBakerEditorCommon",
 				"MeshDescription",
 				"StaticMeshDescription",
 				"MaterialBaking",

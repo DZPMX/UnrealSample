@@ -118,11 +118,6 @@ void MainPS(
 	StereoSetupPS(StereoInput);
 	FMaterialPixelParameters MaterialParameters = GetMaterialPixelParameters(Interpolants, SvPosition);
 	FPixelMaterialInputs PixelMaterialInputs;
-	// Keep custom early opacity clipping in the same order as the project's
-	// base/depth passes when the engine extension is available.
-#ifdef KG_EARLY_OPACITY_MASK_CLIP
-	KG_EARLY_OPACITY_MASK_CLIP(MaterialParameters);
-#endif
 #if USE_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS
 	float4 ScreenPosition = SvPositionToResolvedScreenPosition(SvPosition);
 	float3 TranslatedWorldPosition = SvPositionToResolvedTranslatedWorld(SvPosition);

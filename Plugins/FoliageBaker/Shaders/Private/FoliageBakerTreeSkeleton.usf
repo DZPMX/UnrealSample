@@ -108,20 +108,6 @@ float3 GridOrigin;
 float CellSize;
 static const uint ClassificationAxis = FOLIAGE_BAKER_CLASSIFICATION_AXIS;
 
-void MarkSurfaceVoxel(float3 Position)
-{
-	const int3 Coordinate = int3(round((Position - GridOrigin) / CellSize));
-	if (!IsInside(Coordinate, Dimensions))
-	{
-		return;
-	}
-	uint PreviousState = 0u;
-	InterlockedOr(
-		VoxelStates[FlattenCoordinate(uint3(Coordinate), Dimensions)],
-		512u,
-		PreviousState);
-}
-
 [numthreads(64, 1, 1)]
 void ClassifyVoxelsCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 {
@@ -132,25 +118,6 @@ void ClassifyVoxelsCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 	}
 	const FBvhTriangle Triangle = BvhTriangles[TriangleIndex];
 	const float InverseCellSize = rcp(CellSize);
-	const uint SubdivisionCount = max(
-		1u,
-		uint(ceil(max(
-			length(Triangle.B - Triangle.A),
-			max(length(Triangle.C - Triangle.A), length(Triangle.C - Triangle.B)))
-			* InverseCellSize * 2.0f)));
-	for (uint UIndex = 0u; UIndex <= SubdivisionCount; ++UIndex)
-	{
-		const uint VCount = SubdivisionCount - UIndex;
-		for (uint VIndex = 0u; VIndex <= VCount; ++VIndex)
-		{
-			const float U = float(UIndex) / float(SubdivisionCount);
-			const float V = float(VIndex) / float(SubdivisionCount);
-			MarkSurfaceVoxel(
-				Triangle.A
-				+ (Triangle.B - Triangle.A) * U
-				+ (Triangle.C - Triangle.A) * V);
-		}
-	}
 	const uint FirstTransverseAxis = ClassificationAxis == 0u ? 1u : 0u;
 	const uint SecondTransverseAxis = ClassificationAxis == 2u ? 1u : 2u;
 	const float MinimumFirst = min(

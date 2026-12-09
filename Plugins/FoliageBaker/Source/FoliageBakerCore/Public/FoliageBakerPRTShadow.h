@@ -15,7 +15,6 @@ namespace UE::FoliageBaker::PRTShadow
 {
 	inline constexpr TCHAR TextureParameterName[] = TEXT("PRTShadowTex");
 	inline constexpr TCHAR EnableParameterName[] = TEXT("UsePRTShadowTex");
-	inline constexpr TCHAR TextureSuffix[] = TEXT("_PRTShadowTex");
 	inline constexpr int32 AtlasMaxDimension = 512;
 	inline const FColor UnoccludedCoefficients(128, 128, 128, 255);
 

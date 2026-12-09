@@ -12,6 +12,7 @@
 #include "UObject/UObjectGlobals.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SNumericEntryBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -21,8 +22,30 @@
 #include "Widgets/SWindow.h"
 #include "Widgets/Text/STextBlock.h"
 
+#define LOCTEXT_NAMESPACE "FoliageBakerMeshOutputDialog"
+
 namespace
 {
+	// Shown by both dialogs while more queued meshes follow the one being asked
+	// about. Checked means the answer is reused for those meshes.
+	TSharedRef<SCheckBox> MakeApplyToRemainingMeshesCheckBox(
+		const int32 RemainingMeshCount)
+	{
+		return SNew(SCheckBox)
+			.IsChecked(ECheckBoxState::Checked)
+			.Visibility(RemainingMeshCount > 0
+				? EVisibility::Visible
+				: EVisibility::Collapsed)
+			[
+				SNew(STextBlock)
+					.Text(FText::Format(
+						LOCTEXT(
+							"ApplyToRemainingMeshes",
+							"Apply to the {0} remaining queued {0}|plural(one=mesh,other=meshes)"),
+						RemainingMeshCount))
+			];
+	}
+
 	bool DoesGeneratedAssetExist(const FString& ObjectPath)
 	{
 		if (ObjectPath.IsEmpty())
@@ -59,13 +82,17 @@ namespace
 			SLATE_ARGUMENT(
 				TArray<FFoliageBakerGeneratedAssetPath>,
 				ConflictingAssets)
+			SLATE_ARGUMENT(int32, RemainingMeshCount)
 			SLATE_ARGUMENT(TSharedPtr<SWindow>, ParentWindow)
 		SLATE_END_ARGS()
 
 		void Construct(const FArguments& InArgs)
 		{
 			ConflictingAssets = InArgs._ConflictingAssets;
+			RemainingMeshCount = InArgs._RemainingMeshCount;
 			ParentWindow = InArgs._ParentWindow;
+			ApplyToRemainingMeshesCheckBox =
+				MakeApplyToRemainingMeshesCheckBox(RemainingMeshCount);
 
 			TSharedRef<SVerticalBox> AssetList = SNew(SVerticalBox);
 			for (const FFoliageBakerGeneratedAssetPath& Asset :
@@ -109,8 +136,7 @@ namespace
 						.AutoHeight()
 						[
 							SNew(STextBlock)
-								.Text(FText::FromString(
-									TEXT("Generated assets already exist")))
+								.Text(LOCTEXT("ExistingAssetsHeading", "Generated assets already exist"))
 								.Font(FCoreStyle::GetDefaultFontStyle(
 									TEXT("Bold"),
 									14))
@@ -120,8 +146,7 @@ namespace
 						.Padding(0.0f, 6.0f, 0.0f, 14.0f)
 						[
 							SNew(STextBlock)
-								.Text(FText::FromString(TEXT(
-									"Choose whether to update the existing assets in place or create a new uniquely named set.")))
+								.Text(LOCTEXT("ExistingAssetsPrompt", "Choose whether to update the existing assets in place or create a new uniquely named set."))
 								.AutoWrapText(true)
 						]
 						+ SVerticalBox::Slot()
@@ -140,6 +165,12 @@ namespace
 						]
 						+ SVerticalBox::Slot()
 						.AutoHeight()
+						.Padding(0.0f, 10.0f, 0.0f, 0.0f)
+						[
+							ApplyToRemainingMeshesCheckBox.ToSharedRef()
+						]
+						+ SVerticalBox::Slot()
+						.AutoHeight()
 						.Padding(0.0f, 10.0f)
 						[
 							SNew(SSeparator)
@@ -154,10 +185,8 @@ namespace
 							[
 								SNew(SButton)
 									.ContentPadding(FMargin(14.0f, 5.0f))
-									.Text(FText::FromString(
-										TEXT("Update Existing")))
-									.ToolTipText(FText::FromString(TEXT(
-										"Update the listed assets in place. Other objects that reference them will see the new content.")))
+									.Text(LOCTEXT("UpdateExistingButton", "Update Existing"))
+									.ToolTipText(LOCTEXT("UpdateExistingTooltip", "Update the listed assets in place. Other objects that reference them will see the new content."))
 									.OnClicked(
 										this,
 										&SFoliageBakerExistingAssetDialog::
@@ -169,9 +198,8 @@ namespace
 							[
 								SNew(SButton)
 									.ContentPadding(FMargin(14.0f, 5.0f))
-									.Text(FText::FromString(TEXT("Create New")))
-									.ToolTipText(FText::FromString(TEXT(
-										"Keep the existing assets unchanged and create uniquely named assets for this bake.")))
+									.Text(LOCTEXT("CreateNewButton", "Create New"))
+									.ToolTipText(LOCTEXT("CreateNewTooltip", "Keep the existing assets unchanged and create uniquely named assets for this bake."))
 									.OnClicked(
 										this,
 										&SFoliageBakerExistingAssetDialog::
@@ -183,7 +211,7 @@ namespace
 							[
 								SNew(SButton)
 									.ContentPadding(FMargin(14.0f, 5.0f))
-									.Text(FText::FromString(TEXT("Cancel")))
+									.Text(LOCTEXT("CancelButton", "Cancel"))
 									.OnClicked(
 										this,
 										&SFoliageBakerExistingAssetDialog::
@@ -197,6 +225,11 @@ namespace
 		TOptional<EFoliageBakerExistingAssetPolicy> GetPolicy() const
 		{
 			return Policy;
+		}
+
+		bool ShouldApplyToRemainingMeshes() const
+		{
+			return bApplyToRemainingMeshes;
 		}
 
 	private:
@@ -225,12 +258,17 @@ namespace
 			const EFoliageBakerExistingAssetPolicy InPolicy)
 		{
 			Policy = InPolicy;
+			bApplyToRemainingMeshes = RemainingMeshCount > 0
+				&& ApplyToRemainingMeshesCheckBox->IsChecked();
 			return Cancel();
 		}
 
 		TArray<FFoliageBakerGeneratedAssetPath> ConflictingAssets;
+		int32 RemainingMeshCount = 0;
 		TWeakPtr<SWindow> ParentWindow;
+		TSharedPtr<SCheckBox> ApplyToRemainingMeshesCheckBox;
 		TOptional<EFoliageBakerExistingAssetPolicy> Policy;
+		bool bApplyToRemainingMeshes = false;
 	};
 
 	int32 FindAvailableAssetNameVersion(
@@ -267,6 +305,7 @@ namespace
 		}
 			SLATE_ARGUMENT(const UStaticMesh*, SourceStaticMesh)
 			SLATE_ARGUMENT(int32, SourceLODIndex)
+			SLATE_ARGUMENT(int32, RemainingMeshCount)
 			SLATE_ARGUMENT(TSharedPtr<SWindow>, ParentWindow)
 		SLATE_END_ARGS()
 
@@ -274,10 +313,12 @@ namespace
 		{
 			SourceStaticMesh.Reset(InArgs._SourceStaticMesh);
 			SourceLODIndex = InArgs._SourceLODIndex;
+			RemainingMeshCount = InArgs._RemainingMeshCount;
 			ParentWindow = InArgs._ParentWindow;
+			ApplyToRemainingMeshesCheckBox =
+				MakeApplyToRemainingMeshesCheckBox(RemainingMeshCount);
 			const int32 LastLODIndex = GetLastLODIndex();
 			ReplaceLODIndex = LastLODIndex > 0 ? LastLODIndex : 0;
-			InsertAfterLODIndex = FMath::Clamp(SourceLODIndex, 0, FMath::Max(LastLODIndex, 0));
 
 			ChildSlot
 			[
@@ -289,9 +330,11 @@ namespace
 					.AutoHeight()
 					[
 						SNew(STextBlock)
-						.Text(FText::FromString(SourceStaticMesh
-							? FString::Printf(TEXT("Configure bake output for %s"), *SourceStaticMesh->GetName())
-							: FString(TEXT("Configure bake output"))))
+						.Text(SourceStaticMesh
+							? FText::Format(
+								LOCTEXT("MeshOutputHeadingForMesh", "Configure bake output for {0}"),
+								FText::FromString(SourceStaticMesh->GetName()))
+							: LOCTEXT("MeshOutputHeading", "Configure bake output"))
 						.Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 14))
 					]
 					+ SVerticalBox::Slot()
@@ -299,10 +342,12 @@ namespace
 					.Padding(0.0f, 6.0f, 0.0f, 14.0f)
 					[
 						SNew(STextBlock)
-						.Text(FText::FromString(FString::Printf(
-							TEXT("Source LOD: %d    Existing LODs: %d\nChoose where the generated proxy mesh should be written."),
-							SourceLODIndex,
-							GetLODCount())))
+						.Text(FText::Format(
+							LOCTEXT(
+								"MeshOutputPrompt",
+								"Source LOD: {0}    Existing LODs: {1}\nChoose where the generated proxy mesh should be written."),
+							FText::AsNumber(SourceLODIndex),
+							FText::AsNumber(GetLODCount())))
 						.AutoWrapText(true)
 					]
 					+ SVerticalBox::Slot()
@@ -316,12 +361,12 @@ namespace
 							+ SVerticalBox::Slot()
 							.AutoHeight()
 							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("Create Separate Mesh Asset")))
+								SNew(STextBlock).Text(LOCTEXT("SeparateMeshAssetOption", "Create Separate Mesh Asset"))
 							]
 							+ SVerticalBox::Slot()
 							.AutoHeight()
 							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("Reuse or create the feature-specific proxy mesh asset.")))
+								SNew(STextBlock).Text(LOCTEXT("SeparateMeshAssetDescription", "Reuse or create the feature-specific proxy mesh asset."))
 							]
 						]
 					]
@@ -337,47 +382,12 @@ namespace
 							+ SVerticalBox::Slot()
 							.AutoHeight()
 							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("Add To Source Mesh LODs")))
+								SNew(STextBlock).Text(LOCTEXT("AddToSourceMeshLODsOption", "Add To Source Mesh LODs"))
 							]
 							+ SVerticalBox::Slot()
 							.AutoHeight()
 							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("Reuse the previously generated feature LOD or append a new LOD.")))
-							]
-						]
-					]
-					+ SVerticalBox::Slot()
-					.AutoHeight()
-					.Padding(0.0f, 6.0f, 0.0f, 0.0f)
-					[
-						SNew(SHorizontalBox)
-						+ SHorizontalBox::Slot()
-						.FillWidth(1.0f)
-						[
-							SNew(SButton)
-							.ContentPadding(FMargin(12.0f, 8.0f))
-							.IsEnabled(this, &SFoliageBakerMeshOutputDialog::CanInsertAfterSelectedLOD)
-							.ToolTipText(this, &SFoliageBakerMeshOutputDialog::GetInsertLODToolTip)
-							.OnClicked(this, &SFoliageBakerMeshOutputDialog::ChooseInsertLOD)
-							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("Insert After LOD")))
-							]
-						]
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						.Padding(8.0f, 0.0f, 0.0f, 0.0f)
-						.VAlign(VAlign_Center)
-						[
-							SNew(SBox)
-							.WidthOverride(90.0f)
-							[
-								SNew(SNumericEntryBox<int32>)
-								.MinValue(FMath::Clamp(SourceLODIndex, 0, FMath::Max(GetLastLODIndex(), 0)))
-								.MaxValue(FMath::Max(GetLastLODIndex(), 0))
-								.MinSliderValue(FMath::Clamp(SourceLODIndex, 0, FMath::Max(GetLastLODIndex(), 0)))
-								.MaxSliderValue(FMath::Max(GetLastLODIndex(), 0))
-								.Value(this, &SFoliageBakerMeshOutputDialog::GetInsertAfterLODIndex)
-								.OnValueChanged(this, &SFoliageBakerMeshOutputDialog::SetInsertAfterLODIndex)
+								SNew(STextBlock).Text(LOCTEXT("AddToSourceMeshLODsDescription", "Reuse the previously generated feature LOD or append a new LOD."))
 							]
 						]
 					]
@@ -394,7 +404,7 @@ namespace
 							.IsEnabled(this, &SFoliageBakerMeshOutputDialog::CanReplaceSelectedLOD)
 							.OnClicked(this, &SFoliageBakerMeshOutputDialog::ChooseReplaceLOD)
 							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("Replace LOD")))
+								SNew(STextBlock).Text(LOCTEXT("ReplaceLODOption", "Replace LOD"))
 							]
 						]
 						+ SHorizontalBox::Slot()
@@ -431,6 +441,12 @@ namespace
 					]
 					+ SVerticalBox::Slot()
 					.AutoHeight()
+					.Padding(0.0f, 14.0f, 0.0f, 0.0f)
+					[
+						ApplyToRemainingMeshesCheckBox.ToSharedRef()
+					]
+					+ SVerticalBox::Slot()
+					.AutoHeight()
 					.Padding(0.0f, 14.0f, 0.0f, 10.0f)
 					[
 						SNew(SSeparator)
@@ -441,16 +457,21 @@ namespace
 					[
 						SNew(SButton)
 						.ContentPadding(FMargin(18.0f, 5.0f))
-						.Text(FText::FromString(TEXT("Cancel")))
+						.Text(LOCTEXT("CancelButton", "Cancel"))
 						.OnClicked(this, &SFoliageBakerMeshOutputDialog::Cancel)
 					]
 				]
 			];
 		}
 
-		TOptional<FFoliageBakerMeshOutputSelection> GetSelection() const
+		TOptional<FFoliageBakerMeshOutputChoice> GetChoice() const
 		{
-			return Selection;
+			return Choice;
+		}
+
+		bool ShouldApplyToRemainingMeshes() const
+		{
+			return bApplyToRemainingMeshes;
 		}
 
 	private:
@@ -476,14 +497,6 @@ namespace
 			return CanReplaceLOD(ReplaceLODIndex);
 		}
 
-		bool CanInsertAfterSelectedLOD() const
-		{
-			return SourceStaticMesh
-				&& GetLODCount() < MAX_STATIC_MESH_LODS
-				&& SourceStaticMesh->IsSourceModelValid(InsertAfterLODIndex)
-				&& InsertAfterLODIndex >= SourceLODIndex;
-		}
-
 		bool CanReplaceLastLOD() const
 		{
 			const int32 LastLODIndex = GetLastLODIndex();
@@ -500,40 +513,14 @@ namespace
 			ReplaceLODIndex = Value;
 		}
 
-		TOptional<int32> GetInsertAfterLODIndex() const
-		{
-			return InsertAfterLODIndex;
-		}
-
-		void SetInsertAfterLODIndex(const int32 Value)
-		{
-			InsertAfterLODIndex = Value;
-		}
-
-		FText GetInsertLODToolTip() const
-		{
-			if (GetLODCount() >= MAX_STATIC_MESH_LODS)
-			{
-				return FText::FromString(FString::Printf(
-					TEXT("Unavailable because Static Meshes support at most %d LODs."),
-					MAX_STATIC_MESH_LODS));
-			}
-			if (InsertAfterLODIndex < SourceLODIndex)
-			{
-				return FText::FromString(TEXT("Choose the selected source LOD or a later LOD so the source LOD is not renumbered."));
-			}
-			return FText::FromString(FString::Printf(
-				TEXT("Insert the generated proxy as LOD%d and shift the existing LOD%d and every later LOD back by one."),
-				InsertAfterLODIndex + 1,
-				InsertAfterLODIndex + 1));
-		}
-
 		FText GetReplaceLastLODText() const
 		{
 			const int32 LastLODIndex = GetLastLODIndex();
 			return LastLODIndex >= 0
-				? FText::FromString(FString::Printf(TEXT("Replace Last LOD (LOD%d)"), LastLODIndex))
-				: FText::FromString(TEXT("Replace Last LOD"));
+				? FText::Format(
+					LOCTEXT("ReplaceLastLODOptionWithIndex", "Replace Last LOD (LOD{0})"),
+					FText::AsNumber(LastLODIndex))
+				: LOCTEXT("ReplaceLastLODOption", "Replace Last LOD");
 		}
 
 		FText GetReplaceLastLODToolTip() const
@@ -541,41 +528,49 @@ namespace
 			const int32 LastLODIndex = GetLastLODIndex();
 			if (LastLODIndex <= 0)
 			{
-				return FText::FromString(TEXT("Unavailable because the source mesh only has LOD0."));
+				return LOCTEXT("ReplaceLastLODOnlyLOD0", "Unavailable because the source mesh only has LOD0.");
 			}
 			if (LastLODIndex == SourceLODIndex)
 			{
-				return FText::FromString(TEXT("Unavailable because the last LOD is the selected source LOD."));
+				return LOCTEXT("ReplaceLastLODIsSourceLOD", "Unavailable because the last LOD is the selected source LOD.");
 			}
-			return FText::FromString(FString::Printf(TEXT("Replace the existing last source LOD, LOD%d."), LastLODIndex));
+			return FText::Format(
+				LOCTEXT("ReplaceLastLODTooltip", "Replace the existing last source LOD, LOD{0}."),
+				FText::AsNumber(LastLODIndex));
 		}
 
 		FReply ChooseSeparateMesh()
 		{
-			return Confirm(EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset, INDEX_NONE, INDEX_NONE);
+			FFoliageBakerMeshOutputChoice SeparateMeshChoice;
+			SeparateMeshChoice.OutputMode =
+				EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset;
+			return Confirm(SeparateMeshChoice);
 		}
 
 		FReply ChooseAddLOD()
 		{
-			return Confirm(EFoliageBakerMeshAssetOutputMode::AddToSourceMeshLOD, INDEX_NONE, INDEX_NONE);
-		}
-
-		FReply ChooseInsertLOD()
-		{
-			return Confirm(
-				EFoliageBakerMeshAssetOutputMode::InsertIntoSourceMeshLOD,
-				INDEX_NONE,
-				InsertAfterLODIndex);
+			FFoliageBakerMeshOutputChoice AddLODChoice;
+			AddLODChoice.OutputMode =
+				EFoliageBakerMeshAssetOutputMode::AddToSourceMeshLOD;
+			return Confirm(AddLODChoice);
 		}
 
 		FReply ChooseReplaceLOD()
 		{
-			return Confirm(EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD, ReplaceLODIndex, INDEX_NONE);
+			FFoliageBakerMeshOutputChoice ReplaceLODChoice;
+			ReplaceLODChoice.OutputMode =
+				EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD;
+			ReplaceLODChoice.ReplaceLODIndex = ReplaceLODIndex;
+			return Confirm(ReplaceLODChoice);
 		}
 
 		FReply ChooseReplaceLastLOD()
 		{
-			return Confirm(EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD, GetLastLODIndex(), INDEX_NONE);
+			FFoliageBakerMeshOutputChoice ReplaceLastLODChoice;
+			ReplaceLastLODChoice.OutputMode =
+				EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD;
+			ReplaceLastLODChoice.bReplaceLastLOD = true;
+			return Confirm(ReplaceLastLODChoice);
 		}
 
 		FReply Cancel()
@@ -587,57 +582,84 @@ namespace
 			return FReply::Handled();
 		}
 
-		FReply Confirm(
-			const EFoliageBakerMeshAssetOutputMode OutputMode,
-			const int32 ReplaceIndex,
-			const int32 InsertAfterIndex)
+		FReply Confirm(const FFoliageBakerMeshOutputChoice& ConfirmedChoice)
 		{
-			FFoliageBakerMeshOutputSelection ResolvedSelection;
-			ResolvedSelection.OutputMode = OutputMode;
-			ResolvedSelection.ReplaceLODIndex = ReplaceIndex;
-			ResolvedSelection.InsertAfterLODIndex = InsertAfterIndex;
-			Selection = ResolvedSelection;
+			Choice = ConfirmedChoice;
+			bApplyToRemainingMeshes = RemainingMeshCount > 0
+				&& ApplyToRemainingMeshesCheckBox->IsChecked();
 			return Cancel();
 		}
 
 		TStrongObjectPtr<const UStaticMesh> SourceStaticMesh;
 		int32 SourceLODIndex = 0;
 		int32 ReplaceLODIndex = 0;
-		int32 InsertAfterLODIndex = 0;
+		int32 RemainingMeshCount = 0;
 		TWeakPtr<SWindow> ParentWindow;
-		TOptional<FFoliageBakerMeshOutputSelection> Selection;
+		TSharedPtr<SCheckBox> ApplyToRemainingMeshesCheckBox;
+		TOptional<FFoliageBakerMeshOutputChoice> Choice;
+		bool bApplyToRemainingMeshes = false;
 	};
 }
 
-TOptional<FFoliageBakerMeshOutputSelection> FFoliageBakerMeshOutputDialog::OpenForBake(
-	const UStaticMesh& SourceStaticMesh,
-	const int32 SourceLODIndex)
+FFoliageBakerMeshOutputSelection FFoliageBakerMeshOutputChoice::ResolveForMesh(
+	const UStaticMesh& SourceStaticMesh) const
 {
+	FFoliageBakerMeshOutputSelection Selection;
+	Selection.OutputMode = OutputMode;
+	Selection.ReplaceLODIndex = bReplaceLastLOD
+		? SourceStaticMesh.GetNumSourceModels() - 1
+		: ReplaceLODIndex;
+	return Selection;
+}
+
+TOptional<FFoliageBakerMeshOutputSelection> FFoliageBakerMeshOutputDialog::SelectForMesh(
+	const UStaticMesh& SourceStaticMesh,
+	const int32 SourceLODIndex,
+	const int32 RemainingMeshCount,
+	TOptional<FFoliageBakerMeshOutputChoice>& InOutBatchChoice)
+{
+	if (InOutBatchChoice.IsSet())
+	{
+		return InOutBatchChoice.GetValue().ResolveForMesh(SourceStaticMesh);
+	}
 	if (!FSlateApplication::IsInitialized())
 	{
 		return TOptional<FFoliageBakerMeshOutputSelection>();
 	}
 
 	const TSharedRef<SWindow> Window = SNew(SWindow)
-		.Title(FText::FromString(TEXT("Foliage Baker - Mesh Output")))
+		.Title(LOCTEXT("MeshOutputWindowTitle", "Foliage Baker - Mesh Output"))
 		.SizingRule(ESizingRule::Autosized)
 		.SupportsMaximize(false)
 		.SupportsMinimize(false);
 	const TSharedRef<SFoliageBakerMeshOutputDialog> Dialog = SNew(SFoliageBakerMeshOutputDialog)
 		.SourceStaticMesh(&SourceStaticMesh)
 		.SourceLODIndex(SourceLODIndex)
+		.RemainingMeshCount(RemainingMeshCount)
 		.ParentWindow(Window);
 	Window->SetContent(Dialog);
 	FSlateApplication::Get().AddModalWindow(
 		Window,
 		FSlateApplication::Get().GetActiveTopLevelWindow(),
 		false);
-	return Dialog->GetSelection();
+
+	const TOptional<FFoliageBakerMeshOutputChoice> Choice = Dialog->GetChoice();
+	if (!Choice.IsSet())
+	{
+		return TOptional<FFoliageBakerMeshOutputSelection>();
+	}
+	if (Dialog->ShouldApplyToRemainingMeshes())
+	{
+		InOutBatchChoice = Choice;
+	}
+	return Choice.GetValue().ResolveForMesh(SourceStaticMesh);
 }
 
 TOptional<FFoliageBakerExistingAssetDecision>
 FFoliageBakerExistingAssetDialog::OpenIfNeeded(
 	const TArray<FFoliageBakerGeneratedAssetPath>& GeneratedAssets,
+	const int32 RemainingMeshCount,
+	TOptional<EFoliageBakerExistingAssetPolicy>& InOutBatchPolicy,
 	FString& OutError)
 {
 	OutError.Reset();
@@ -691,32 +713,39 @@ FFoliageBakerExistingAssetDialog::OpenIfNeeded(
 			0};
 	}
 
-	if (!FSlateApplication::IsInitialized())
-	{
-		return TOptional<FFoliageBakerExistingAssetDecision>();
-	}
-
-	const TSharedRef<SWindow> Window = SNew(SWindow)
-		.Title(FText::FromString(
-			TEXT("Foliage Baker - Existing Assets")))
-		.SizingRule(ESizingRule::Autosized)
-		.SupportsMaximize(false)
-		.SupportsMinimize(false);
-	const TSharedRef<SFoliageBakerExistingAssetDialog> Dialog =
-		SNew(SFoliageBakerExistingAssetDialog)
-			.ConflictingAssets(MoveTemp(ConflictingAssets))
-			.ParentWindow(Window);
-	Window->SetContent(Dialog);
-	FSlateApplication::Get().AddModalWindow(
-		Window,
-		FSlateApplication::Get().GetActiveTopLevelWindow(),
-		false);
-
-	const TOptional<EFoliageBakerExistingAssetPolicy> Policy =
-		Dialog->GetPolicy();
+	TOptional<EFoliageBakerExistingAssetPolicy> Policy = InOutBatchPolicy;
 	if (!Policy.IsSet())
 	{
-		return TOptional<FFoliageBakerExistingAssetDecision>();
+		if (!FSlateApplication::IsInitialized())
+		{
+			return TOptional<FFoliageBakerExistingAssetDecision>();
+		}
+
+		const TSharedRef<SWindow> Window = SNew(SWindow)
+			.Title(LOCTEXT("ExistingAssetsWindowTitle", "Foliage Baker - Existing Assets"))
+			.SizingRule(ESizingRule::Autosized)
+			.SupportsMaximize(false)
+			.SupportsMinimize(false);
+		const TSharedRef<SFoliageBakerExistingAssetDialog> Dialog =
+			SNew(SFoliageBakerExistingAssetDialog)
+				.ConflictingAssets(MoveTemp(ConflictingAssets))
+				.RemainingMeshCount(RemainingMeshCount)
+				.ParentWindow(Window);
+		Window->SetContent(Dialog);
+		FSlateApplication::Get().AddModalWindow(
+			Window,
+			FSlateApplication::Get().GetActiveTopLevelWindow(),
+			false);
+
+		Policy = Dialog->GetPolicy();
+		if (!Policy.IsSet())
+		{
+			return TOptional<FFoliageBakerExistingAssetDecision>();
+		}
+		if (Dialog->ShouldApplyToRemainingMeshes())
+		{
+			InOutBatchPolicy = Policy;
+		}
 	}
 	if (Policy.GetValue()
 		== EFoliageBakerExistingAssetPolicy::ReuseOrCreate)
@@ -738,3 +767,5 @@ FFoliageBakerExistingAssetDialog::OpenIfNeeded(
 		EFoliageBakerExistingAssetPolicy::CreateUnique,
 		AssetNameVersion};
 }
+
+#undef LOCTEXT_NAMESPACE

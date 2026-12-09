@@ -159,7 +159,10 @@ namespace
 		static bool ShouldCompilePermutation(
 			const FGlobalShaderPermutationParameters& Parameters)
 		{
-			return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6);
+			// Tree skeletonization runs only inside editor tools; keep these
+			// shaders out of cooked global shader maps.
+			return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6)
+				&& EnumHasAllFlags(Parameters.Flags, EShaderPermutationFlags::HasEditorOnlyData);
 		}
 	};
 
@@ -172,7 +175,6 @@ namespace
 
 		BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 			SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FBvhTriangle>, BvhTriangles)
-			SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, VoxelStates)
 			SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<int>, IntersectionEvents)
 			SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, Statistics)
 			SHADER_PARAMETER(FIntVector, Dimensions)
@@ -496,7 +498,7 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 		* static_cast<uint64>(Dimensions.Z);
 	if (GridCellCount64 == 0 || GridCellCount64 > static_cast<uint64>(MAX_int32))
 	{
-		Result.Report = TEXT("The 1000-cell global grid exceeds the 32-bit sparse skeleton index range.");
+		Result.Report = TEXT("The global voxel grid exceeds the 32-bit sparse skeleton index range.");
 		return Result;
 	}
 	const uint32 GridCellCount = static_cast<uint32>(GridCellCount64);
@@ -575,7 +577,6 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 				FFoliageBakerClassifyVoxelsCS::FParameters* ClassifyParameters =
 					GraphBuilder.AllocParameters<FFoliageBakerClassifyVoxelsCS::FParameters>();
 				ClassifyParameters->BvhTriangles = GraphBuilder.CreateSRV(BvhTriangleBuffer);
-				ClassifyParameters->VoxelStates = GraphBuilder.CreateUAV(VoxelStates);
 				ClassifyParameters->IntersectionEvents = GraphBuilder.CreateUAV(IntersectionEvents);
 				ClassifyParameters->Statistics = GraphBuilder.CreateUAV(Statistics);
 				ClassifyParameters->Dimensions = Dimensions;
@@ -623,7 +624,7 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 			FinalizeParameters->AnchorRadiusSquared = 0.0f;
 			FComputeShaderUtils::AddPass(
 				GraphBuilder,
-				RDG_EVENT_NAME("FoliageBaker.TreeSkeleton.Finalize1000"),
+				RDG_EVENT_NAME("FoliageBaker.TreeSkeleton.Finalize"),
 				FinalizeShader,
 				FinalizeParameters,
 				FIntVector(

@@ -156,7 +156,6 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerMaterialInstanceAssetParams
 	int32 AssetNameVersion = 0;
 	FName ColorAtlasTextureParameterName = NAME_None;
 	FName NormalAtlasTextureParameterName = NAME_None;
-	FName MixTextureParameterName = NAME_None;
 	// A set but empty value disables PRT shadowing on the generated instance.
 	TOptional<TStrongObjectPtr<UTexture2D>> PRTShadowTexture;
 	TArray<UE::FoliageBaker::MaterialResolver::FMaterialScalarParameterValue> ScalarParameterValues;
@@ -172,8 +171,6 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerStaticMeshAssetParams
 	EFoliageBakerExistingAssetPolicy ExistingAssetPolicy = EFoliageBakerExistingAssetPolicy::ReuseOrCreate;
 	int32 AssetNameVersion = 0;
 	int32 DesiredUVChannelCount = 2;
-	// Used as a legacy/fallback identifier; generated slots are named after the assigned material asset.
-	FName MaterialSlotName = FName(TEXT("BillboardProxy"));
 	// Optional non-proxy material slots already referenced by the MeshDescription.
 	TArray<FFoliageBakerMeshMaterialSlot> AdditionalMaterialSlots;
 	bool bRecomputeNormals = false;
@@ -185,11 +182,8 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerSourceLODAssetParams
 {
 	EFoliageBakerMeshAssetOutputMode OutputMode = EFoliageBakerMeshAssetOutputMode::AddToSourceMeshLOD;
 	int32 RequestedReplaceLODIndex = INDEX_NONE;
-	int32 RequestedInsertAfterLODIndex = INDEX_NONE;
 	int32 SourceLODIndex = 0;
 	int32 DesiredUVChannelCount = 2;
-	// Used as a legacy/fallback identifier; generated slots are named after the assigned material asset.
-	FName MaterialSlotName = FName(TEXT("BillboardProxy"));
 	// Optional non-proxy material slots already referenced by the MeshDescription.
 	TArray<FFoliageBakerMeshMaterialSlot> AdditionalMaterialSlots;
 	bool bRecomputeNormals = false;
@@ -203,6 +197,13 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerSourceLODAssetParams
 class FOLIAGEBAKERCORE_API FFoliageBakerAssetBuilder final
 {
 public:
+	// The asset with this package and asset name when it exists, in memory or
+	// on disk; otherwise null. A missing asset is the normal case before the
+	// first bake, so it is looked up without the warning a plain load logs.
+	static TStrongObjectPtr<UObject> LoadExistingAsset(
+		const FString& PackageName,
+		const FString& AssetName);
+
 	static bool BuildGeneratedAssetPath(
 		const UStaticMesh& SourceStaticMesh,
 		const FString& ConfiguredOutputFolder,
@@ -248,7 +249,6 @@ public:
 		UMaterialInstanceConstant& TemplateMaterialInstance,
 		const TStrongObjectPtr<UTexture2D>& ColorAtlasTexture,
 		const TStrongObjectPtr<UTexture2D>& NormalAtlasTexture,
-		const TStrongObjectPtr<UTexture2D>& MixTexture,
 		FString& OutError);
 
 	static TStrongObjectPtr<UStaticMesh> CreateStaticMeshAsset(

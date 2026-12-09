@@ -10,9 +10,13 @@
 #include "Engine/StaticMesh.h"
 #include "IDetailCustomization.h"
 #include "IDetailsView.h"
+#include "Logging/MessageLog.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "MessageLogInitializationOptions.h"
+#include "MessageLogModule.h"
 #include "Misc/PackageName.h"
-#include "Misc/MessageDialog.h"
 #include "Misc/ScopedSlowTask.h"
+#include "Misc/UObjectToken.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "ScopedTransaction.h"
@@ -26,6 +30,12 @@
 
 namespace
 {
+	const FName ResultLogName(TEXT("FoliageBaker"));
+
+	// Tallest the queue list grows inside the Source Meshes card, in Slate
+	// units, before it scrolls. Keeps the feature settings below it on screen.
+	constexpr float SourceMeshQueueListMaxHeight = 160.0f;
+
 	class FFoliageBakerCategoryOrderCustomization final : public IDetailCustomization
 	{
 	public:
@@ -62,56 +72,28 @@ namespace
 		return StaticMeshes;
 	}
 
-	bool AddContentBrowserSelection(
-		UObject& Settings,
-		TArray<TObjectPtr<UStaticMesh>>& SourceStaticMeshes,
-		const FText& TransactionText)
+	bool ClearSourceMeshQueue(UFoliageBakerSourceMeshQueue& MeshQueue)
 	{
-		const TArray<TStrongObjectPtr<UStaticMesh>> SelectedStaticMeshes =
-			GetSelectedStaticMeshes();
-		const bool bHasNewStaticMesh = SelectedStaticMeshes.ContainsByPredicate(
-			[&SourceStaticMeshes](const TStrongObjectPtr<UStaticMesh>& StaticMesh)
-			{
-				return !SourceStaticMeshes.Contains(StaticMesh.Get());
-			});
-		if (!bHasNewStaticMesh)
+		if (MeshQueue.StaticMeshes.IsEmpty())
 		{
 			return false;
 		}
 
-		const FScopedTransaction Transaction(TransactionText);
-		Settings.Modify();
-		for (const TStrongObjectPtr<UStaticMesh>& StaticMesh : SelectedStaticMeshes)
-		{
-			SourceStaticMeshes.AddUnique(StaticMesh.Get());
-		}
-		Settings.PostEditChange();
+		const FScopedTransaction Transaction(LOCTEXT(
+			"ClearSourceMeshesTransaction",
+			"Clear Foliage Baker Source Meshes"));
+		MeshQueue.Modify();
+		MeshQueue.StaticMeshes.Reset();
+		MeshQueue.PostEditChange();
 		return true;
 	}
 
-	bool ClearSourceStaticMeshes(
-		UObject& Settings,
-		TArray<TObjectPtr<UStaticMesh>>& SourceStaticMeshes,
-		const FText& TransactionText)
-	{
-		if (SourceStaticMeshes.IsEmpty())
-		{
-			return false;
-		}
-
-		const FScopedTransaction Transaction(TransactionText);
-		Settings.Modify();
-		SourceStaticMeshes.Reset();
-		Settings.PostEditChange();
-		return true;
-	}
-
-	TArray<TStrongObjectPtr<UStaticMesh>> GetUniqueValidStaticMeshes(
-		const TArray<TObjectPtr<UStaticMesh>>& SourceStaticMeshes)
+	TArray<TStrongObjectPtr<UStaticMesh>> GetUniqueQueuedStaticMeshes(
+		const UFoliageBakerSourceMeshQueue& MeshQueue)
 	{
 		TArray<TStrongObjectPtr<UStaticMesh>> StaticMeshes;
-		StaticMeshes.Reserve(SourceStaticMeshes.Num());
-		for (const TObjectPtr<UStaticMesh>& StaticMesh : SourceStaticMeshes)
+		StaticMeshes.Reserve(MeshQueue.StaticMeshes.Num());
+		for (const TObjectPtr<UStaticMesh>& StaticMesh : MeshQueue.StaticMeshes)
 		{
 			if (StaticMesh)
 			{
@@ -121,10 +103,18 @@ namespace
 		return StaticMeshes;
 	}
 
-	FText FormatQueuedStaticMeshCount(
-		const TArray<TObjectPtr<UStaticMesh>>& SourceStaticMeshes)
+	bool HasAnyQueuedStaticMesh(const UFoliageBakerSourceMeshQueue& MeshQueue)
 	{
-		const int32 Count = GetUniqueValidStaticMeshes(SourceStaticMeshes).Num();
+		return MeshQueue.StaticMeshes.ContainsByPredicate(
+			[](const TObjectPtr<UStaticMesh>& StaticMesh)
+			{
+				return StaticMesh != nullptr;
+			});
+	}
+
+	FText FormatQueuedStaticMeshCount(const UFoliageBakerSourceMeshQueue& MeshQueue)
+	{
+		const int32 Count = GetUniqueQueuedStaticMeshes(MeshQueue).Num();
 		if (Count == 0)
 		{
 			return LOCTEXT("QueuedMeshCountEmpty", "None queued");
@@ -134,15 +124,15 @@ namespace
 			FText::AsNumber(Count));
 	}
 
+	struct FPreflightedStaticMesh
+	{
+		TStrongObjectPtr<UStaticMesh> StaticMesh;
+		FFoliageBakerProxyPreflightResult PreflightResult;
+	};
+
 	struct FFoliageBakerFeatureControllerState
 	{
-		TStrongObjectPtr<UObject> SettingsObject;
-		TFunction<TArray<TObjectPtr<UStaticMesh>>&()> GetSourceStaticMeshes;
-		TWeakPtr<IDetailsView> DetailsView;
-		FText AddMeshesTransactionText;
-		FText ClearMeshesTransactionText;
-		FFoliageBakerFeaturePredicateDelegate CanBake;
-		FFoliageBakerFeatureActionDelegate Bake;
+		FFoliageBakerProxyFeature Feature;
 	};
 }
 
@@ -154,173 +144,41 @@ struct FFoliageBakerFeatureController::FImpl
 };
 
 TSharedRef<FFoliageBakerFeatureController> FFoliageBakerFeatureController::Create(
-	const FFoliageBakerFeatureControllerArgs& Args)
+	const FFoliageBakerProxyFeature& Feature)
 {
-	check(Args.SettingsObject);
-	check(Args.GetSourceStaticMeshes);
+	check(Feature.Settings);
 
 	TUniquePtr<FImpl> Impl = MakeUnique<FImpl>();
 	Impl->State = MakeShared<FFoliageBakerFeatureControllerState>();
-	Impl->State->SettingsObject = Args.SettingsObject;
-	Impl->State->GetSourceStaticMeshes = Args.GetSourceStaticMeshes;
-	Impl->State->AddMeshesTransactionText = Args.AddMeshesTransactionText;
-	Impl->State->ClearMeshesTransactionText = Args.ClearMeshesTransactionText;
-	Impl->State->CanBake = Args.CanBake;
-	Impl->State->Bake = Args.Bake;
+	Impl->State->Feature = Feature;
 	FPropertyEditorModule& PropertyEditorModule =
 		FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
 	FDetailsViewArgs DetailsViewArgs;
 	DetailsViewArgs.bAllowSearch = true;
 	DetailsViewArgs.bHideSelectionTip = true;
 	DetailsViewArgs.bLockable = false;
-	DetailsViewArgs.bShowOptions = Args.bShowDetailsOptions;
-	DetailsViewArgs.bShowPropertyMatrixButton = Args.bShowPropertyMatrixButton;
+	DetailsViewArgs.bShowOptions = Feature.bShowDetailsOptions;
+	DetailsViewArgs.bShowPropertyMatrixButton = Feature.bShowPropertyMatrixButton;
 	DetailsViewArgs.bUpdatesFromSelection = false;
 	DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
 	Impl->DetailsView = PropertyEditorModule.CreateDetailView(DetailsViewArgs);
 	Impl->DetailsView->RegisterInstancedCustomPropertyLayout(
-		Args.SettingsObject->GetClass(),
+		Feature.Settings->GetClass(),
 		FOnGetDetailCustomizationInstance::CreateStatic(
 			&FFoliageBakerCategoryOrderCustomization::MakeInstance));
-	Impl->DetailsView->SetObject(Args.SettingsObject.Get());
-	Impl->State->DetailsView = Impl->DetailsView;
+	Impl->DetailsView->SetObject(Feature.Settings.Get());
+	// Every edit is written to the settings class's config section, so the
+	// panel reopens with the values last used, also in the next editor session.
+	Impl->DetailsView->OnFinishedChangingProperties().AddLambda(
+		[Settings = Feature.Settings](const FPropertyChangedEvent& PropertyChangedEvent)
+		{
+			(void)PropertyChangedEvent;
+			Settings->SaveConfig();
+		});
 
 	const TWeakPtr<FFoliageBakerFeatureControllerState> WeakState = Impl->State;
 
 	Impl->Widget = SNew(SVerticalBox)
-		+ SVerticalBox::Slot()
-		.AutoHeight()
-		.Padding(12.0f, 12.0f, 12.0f, 8.0f)
-		[
-			FoliageBakerToolChrome::MakeCard(
-				SNew(SVerticalBox)
-				+ SVerticalBox::Slot()
-				.AutoHeight()
-				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot()
-					.FillWidth(1.0f)
-					.VAlign(VAlign_Center)
-					[
-						FoliageBakerToolChrome::MakeTitle(
-							LOCTEXT("SourceMeshesSectionTitle", "Source Meshes"))
-					]
-					+ SHorizontalBox::Slot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
-					[
-						FoliageBakerToolChrome::MakeCountBadge(
-							TAttribute<FText>::CreateLambda([WeakState]()
-							{
-								const TSharedPtr<FFoliageBakerFeatureControllerState> State =
-									WeakState.Pin();
-								if (!State
-									|| !State->SettingsObject.IsValid()
-									|| !State->GetSourceStaticMeshes)
-								{
-									return FText::GetEmpty();
-								}
-								return FormatQueuedStaticMeshCount(
-									State->GetSourceStaticMeshes());
-							}),
-							TAttribute<bool>::CreateLambda([WeakState]()
-							{
-								const TSharedPtr<FFoliageBakerFeatureControllerState> State =
-									WeakState.Pin();
-								return State
-									&& State->SettingsObject.IsValid()
-									&& State->GetSourceStaticMeshes
-									&& FFoliageBakerFeatureTool::HasAnyValidStaticMesh(
-										State->GetSourceStaticMeshes());
-							}))
-					]
-				]
-				+ SVerticalBox::Slot()
-				.AutoHeight()
-				.Padding(0.0f, 6.0f, 0.0f, 8.0f)
-				[
-					FoliageBakerToolChrome::MakeMuted(LOCTEXT(
-						"SourceMeshesSectionHint",
-						"Queue one or more Static Mesh assets. Bake runs on every queued mesh."))
-				]
-				+ SVerticalBox::Slot()
-				.AutoHeight()
-				[
-					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot()
-					.AutoWidth()
-					.Padding(0.0f, 0.0f, 8.0f, 0.0f)
-					[
-						FoliageBakerToolChrome::MakeIconTextButton(
-							FName(TEXT("Icons.Plus")),
-							LOCTEXT("AddSelectedMeshes", "Add Selection"),
-							LOCTEXT(
-								"AddSelectedMeshesTooltip",
-								"Add Static Mesh assets selected in the Content Browser without removing meshes already queued."),
-							FOnClicked::CreateLambda([WeakState]()
-							{
-								const TSharedPtr<FFoliageBakerFeatureControllerState> State =
-									WeakState.Pin();
-								if (State
-									&& State->SettingsObject.IsValid()
-									&& State->GetSourceStaticMeshes
-									&& AddContentBrowserSelection(
-										*State->SettingsObject.Get(),
-										State->GetSourceStaticMeshes(),
-										State->AddMeshesTransactionText))
-								{
-									if (const TSharedPtr<IDetailsView> DetailsView =
-										State->DetailsView.Pin())
-									{
-										DetailsView->ForceRefresh();
-									}
-								}
-								return FReply::Handled();
-							}))
-					]
-					+ SHorizontalBox::Slot()
-					.AutoWidth()
-					[
-						FoliageBakerToolChrome::MakeIconTextButton(
-							FName(TEXT("Icons.Delete")),
-							LOCTEXT("ClearMeshes", "Clear"),
-							LOCTEXT(
-								"ClearMeshesTooltip",
-								"Remove all queued Static Mesh assets from this feature."),
-							FOnClicked::CreateLambda([WeakState]()
-							{
-								const TSharedPtr<FFoliageBakerFeatureControllerState> State =
-									WeakState.Pin();
-								if (State
-									&& State->SettingsObject.IsValid()
-									&& State->GetSourceStaticMeshes
-									&& ClearSourceStaticMeshes(
-										*State->SettingsObject.Get(),
-										State->GetSourceStaticMeshes(),
-										State->ClearMeshesTransactionText))
-								{
-									if (const TSharedPtr<IDetailsView> DetailsView =
-										State->DetailsView.Pin())
-									{
-										DetailsView->ForceRefresh();
-									}
-								}
-								return FReply::Handled();
-							}),
-							TAttribute<bool>::CreateLambda([WeakState]()
-							{
-								const TSharedPtr<FFoliageBakerFeatureControllerState> State =
-									WeakState.Pin();
-								return State
-									&& State->SettingsObject.IsValid()
-									&& State->GetSourceStaticMeshes
-									&& FFoliageBakerFeatureTool::HasAnyValidStaticMesh(
-										State->GetSourceStaticMeshes());
-							}))
-					]
-				],
-				FMargin(14.0f, 12.0f))
-		]
 		+ SVerticalBox::Slot()
 		.FillHeight(1.0f)
 		.Padding(12.0f, 0.0f)
@@ -341,7 +199,15 @@ TSharedRef<FFoliageBakerFeatureController> FFoliageBakerFeatureController::Creat
 				.VAlign(VAlign_Center)
 				.Padding(0.0f, 0.0f, 16.0f, 0.0f)
 				[
-					FoliageBakerToolChrome::MakeMuted(Args.RequirementsHint)
+					FoliageBakerToolChrome::MakeMuted(
+						TAttribute<FText>::CreateLambda([WeakState]()
+						{
+							const TSharedPtr<FFoliageBakerFeatureControllerState> State =
+								WeakState.Pin();
+							return State
+								? FFoliageBakerFeatureTool::GetBakeBlocker(State->Feature)
+								: FText::GetEmpty();
+						}))
 				]
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
@@ -356,22 +222,24 @@ TSharedRef<FFoliageBakerFeatureController> FFoliageBakerFeatureController::Creat
 						.HAlign(HAlign_Center)
 						.VAlign(VAlign_Center)
 						.ContentPadding(FMargin(16.0f, 6.0f))
-						.Text(Args.BakeButtonText)
-						.ToolTipText(Args.BakeButtonTooltip)
+						.Text(Feature.BakeButtonText)
+						.ToolTipText(Feature.BakeButtonTooltip)
 						.IsEnabled_Lambda([WeakState]()
 						{
 							const TSharedPtr<FFoliageBakerFeatureControllerState> State =
 								WeakState.Pin();
 							return State
-								&& State->CanBake.IsBound()
-								&& State->CanBake.Execute();
+								&& FFoliageBakerFeatureTool::GetBakeBlocker(
+									State->Feature).IsEmpty();
 						})
 						.OnClicked_Lambda([WeakState]()
 						{
 							if (const TSharedPtr<FFoliageBakerFeatureControllerState> State =
 								WeakState.Pin())
 							{
-								State->Bake.ExecuteIfBound();
+								FFoliageBakerFeatureTool::RunProxyBake(
+									State->Feature,
+									FFoliageBakerBatchOutputChoices());
 							}
 							return FReply::Handled();
 						})
@@ -398,14 +266,331 @@ TSharedRef<SWidget> FFoliageBakerFeatureController::GetWidget() const
 	return Impl->Widget.ToSharedRef();
 }
 
-bool FFoliageBakerFeatureTool::HasAnyValidStaticMesh(
-	const TArray<TObjectPtr<UStaticMesh>>& SourceStaticMeshes)
+TSharedRef<SWidget> FFoliageBakerFeatureTool::CreateSourceMeshQueuePanel(
+	const TStrongObjectPtr<UFoliageBakerSourceMeshQueue>& MeshQueue)
 {
-	return SourceStaticMeshes.ContainsByPredicate(
-		[](const TObjectPtr<UStaticMesh>& StaticMesh)
+	FPropertyEditorModule& PropertyEditorModule =
+		FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
+	FDetailsViewArgs QueueViewArgs;
+	QueueViewArgs.bAllowSearch = false;
+	QueueViewArgs.bHideSelectionTip = true;
+	QueueViewArgs.bLockable = false;
+	QueueViewArgs.bShowOptions = false;
+	QueueViewArgs.bShowPropertyMatrixButton = false;
+	QueueViewArgs.bUpdatesFromSelection = false;
+	QueueViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
+	const TSharedRef<IDetailsView> QueueView =
+		PropertyEditorModule.CreateDetailView(QueueViewArgs);
+	QueueView->SetObject(MeshQueue.Get());
+	const TWeakPtr<IDetailsView> WeakQueueView = QueueView;
+
+	return FoliageBakerToolChrome::MakeCard(
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.0f)
+			.VAlign(VAlign_Center)
+			[
+				FoliageBakerToolChrome::MakeTitle(
+					LOCTEXT("SourceMeshesSectionTitle", "Source Meshes"))
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				FoliageBakerToolChrome::MakeCountBadge(
+					TAttribute<FText>::CreateLambda([MeshQueue]()
+					{
+						return FormatQueuedStaticMeshCount(*MeshQueue);
+					}),
+					TAttribute<bool>::CreateLambda([MeshQueue]()
+					{
+						return HasAnyQueuedStaticMesh(*MeshQueue);
+					}))
+			]
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(0.0f, 6.0f, 0.0f, 8.0f)
+		[
+			FoliageBakerToolChrome::MakeMuted(LOCTEXT(
+				"SourceMeshesSectionHint",
+				"Queue one or more Static Mesh assets. Every Proxy Bake feature bakes this queue."))
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.Padding(0.0f, 0.0f, 8.0f, 0.0f)
+			[
+				FoliageBakerToolChrome::MakeIconTextButton(
+					FName(TEXT("Icons.Plus")),
+					LOCTEXT("AddSelectedMeshes", "Add Selection"),
+					LOCTEXT(
+						"AddSelectedMeshesTooltip",
+						"Add Static Mesh assets selected in the Content Browser without removing meshes already queued."),
+					FOnClicked::CreateLambda([MeshQueue, WeakQueueView]()
+					{
+						if (QueueContentBrowserSelection(*MeshQueue))
+						{
+							if (const TSharedPtr<IDetailsView> PinnedQueueView =
+								WeakQueueView.Pin())
+							{
+								PinnedQueueView->ForceRefresh();
+							}
+						}
+						return FReply::Handled();
+					}))
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			[
+				FoliageBakerToolChrome::MakeIconTextButton(
+					FName(TEXT("Icons.Delete")),
+					LOCTEXT("ClearMeshes", "Clear"),
+					LOCTEXT(
+						"ClearMeshesTooltip",
+						"Remove all queued Static Mesh assets."),
+					FOnClicked::CreateLambda([MeshQueue, WeakQueueView]()
+					{
+						if (ClearSourceMeshQueue(*MeshQueue))
+						{
+							if (const TSharedPtr<IDetailsView> PinnedQueueView =
+								WeakQueueView.Pin())
+							{
+								PinnedQueueView->ForceRefresh();
+							}
+						}
+						return FReply::Handled();
+					}),
+					TAttribute<bool>::CreateLambda([MeshQueue]()
+					{
+						return HasAnyQueuedStaticMesh(*MeshQueue);
+					}))
+			]
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(0.0f, 8.0f, 0.0f, 0.0f)
+		[
+			SNew(SBox)
+			.MaxDesiredHeight(SourceMeshQueueListMaxHeight)
+			[
+				FoliageBakerToolChrome::MakeRecessedPanel(QueueView)
+			]
+		],
+		FMargin(14.0f, 12.0f));
+}
+
+bool FFoliageBakerFeatureTool::QueueContentBrowserSelection(
+	UFoliageBakerSourceMeshQueue& MeshQueue)
+{
+	const TArray<TStrongObjectPtr<UStaticMesh>> SelectedStaticMeshes =
+		GetSelectedStaticMeshes();
+	const bool bHasNewStaticMesh = SelectedStaticMeshes.ContainsByPredicate(
+		[&MeshQueue](const TStrongObjectPtr<UStaticMesh>& StaticMesh)
 		{
-			return StaticMesh != nullptr;
+			return !MeshQueue.StaticMeshes.Contains(StaticMesh.Get());
 		});
+	if (!bHasNewStaticMesh)
+	{
+		return false;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT(
+		"AddSourceMeshesTransaction",
+		"Add Foliage Baker Source Meshes"));
+	MeshQueue.Modify();
+	for (const TStrongObjectPtr<UStaticMesh>& StaticMesh : SelectedStaticMeshes)
+	{
+		MeshQueue.StaticMeshes.AddUnique(StaticMesh.Get());
+	}
+	MeshQueue.PostEditChange();
+	return true;
+}
+
+FText FFoliageBakerFeatureTool::GetBakeBlocker(
+	const FFoliageBakerProxyFeature& Feature)
+{
+	if (!HasAnyQueuedStaticMesh(*Feature.MeshQueue))
+	{
+		return LOCTEXT(
+			"BakeBlockerNoMeshes",
+			"Queue at least one Static Mesh.");
+	}
+	const FText SettingsBlocker = Feature.GetSettingsBlocker();
+	if (!SettingsBlocker.IsEmpty())
+	{
+		return SettingsBlocker;
+	}
+	if (!HasExistingAsset(Feature.GetMaterialTemplate().ToSoftObjectPath()))
+	{
+		return LOCTEXT(
+			"BakeBlockerNoMaterialTemplate",
+			"Select the Parent Material Instance.");
+	}
+	return FText::GetEmpty();
+}
+
+FFoliageBakerProxyBakeBatchResult FFoliageBakerFeatureTool::RunProxyBake(
+	const FFoliageBakerProxyFeature& Feature,
+	const FFoliageBakerBatchOutputChoices& PresetChoices)
+{
+	FFoliageBakerProxyBakeBatchResult BatchResult;
+	const FText ResultLogPage = FText::Format(
+		LOCTEXT("ResultLogPage", "{0} bake"),
+		Feature.DisplayName);
+	TArray<TSharedRef<FTokenizedMessage>> ResultMessages;
+
+	BatchResult.Blocker = GetBakeBlocker(Feature);
+	TStrongObjectPtr<UMaterialInstanceConstant> MaterialTemplate;
+	if (BatchResult.Blocker.IsEmpty())
+	{
+		MaterialTemplate.Reset(Feature.GetMaterialTemplate().LoadSynchronous());
+		if (!MaterialTemplate)
+		{
+			BatchResult.Blocker = LOCTEXT(
+				"MaterialTemplateLoadFailed",
+				"The Parent Material Instance could not be loaded.");
+		}
+	}
+	if (!BatchResult.Blocker.IsEmpty())
+	{
+		ResultMessages.Add(FTokenizedMessage::Create(
+			EMessageSeverity::Error,
+			BatchResult.Blocker));
+		PublishResults(
+			ResultLogPage,
+			ResultMessages,
+			FText::Format(
+				LOCTEXT("BakeNotStarted", "{0} bake did not start."),
+				Feature.DisplayName));
+		return BatchResult;
+	}
+
+	const TArray<TStrongObjectPtr<UStaticMesh>> StaticMeshes =
+		GetUniqueQueuedStaticMeshes(*Feature.MeshQueue);
+	const FFoliageBakerProxyPreflightRequest PreflightRequest =
+		Feature.BuildPreflightRequest();
+
+	// Settle every mesh's output before any bake work starts, so the bake
+	// itself needs no further answers.
+	TArray<FPreflightedStaticMesh> PreflightedStaticMeshes;
+	FFoliageBakerBatchOutputChoices BatchChoices = PresetChoices;
+	for (int32 MeshIndex = 0; MeshIndex < StaticMeshes.Num(); ++MeshIndex)
+	{
+		FPreflightedStaticMesh Preflighted;
+		Preflighted.StaticMesh = StaticMeshes[MeshIndex];
+		FString PreflightError;
+		const EFoliageBakerProxyPreflightStatus PreflightStatus =
+			FFoliageBakerProxyPreflight::Run(
+				*Preflighted.StaticMesh,
+				PreflightRequest,
+				StaticMeshes.Num() - MeshIndex - 1,
+				BatchChoices,
+				Preflighted.PreflightResult,
+				PreflightError);
+		if (PreflightStatus == EFoliageBakerProxyPreflightStatus::Cancelled)
+		{
+			// The user closed an output dialog: nothing was baked or written.
+			BatchResult.bCancelled = true;
+			BatchResult.MeshResults.Reset();
+			return BatchResult;
+		}
+		if (PreflightStatus == EFoliageBakerProxyPreflightStatus::Failed)
+		{
+			FFoliageBakerProxyBakeMeshResult& MeshResult =
+				BatchResult.MeshResults.AddDefaulted_GetRef();
+			MeshResult.StaticMesh = Preflighted.StaticMesh;
+			MeshResult.Report = FString::Printf(TEXT("failed: %s"), *PreflightError);
+			ResultMessages.Add(MakeMeshResultMessage(
+				EMessageSeverity::Error,
+				*Preflighted.StaticMesh,
+				FText::FromString(MeshResult.Report)));
+			continue;
+		}
+		PreflightedStaticMeshes.Add(MoveTemp(Preflighted));
+	}
+
+	int32 BakedCount = 0;
+	TArray<TStrongObjectPtr<UObject>> CreatedAssets;
+	if (!PreflightedStaticMeshes.IsEmpty())
+	{
+		FScopedSlowTask SlowTask(
+			PreflightedStaticMeshes.Num(),
+			Feature.BakeSlowTaskText);
+		SlowTask.MakeDialog(true);
+		for (int32 MeshIndex = 0;
+			MeshIndex < PreflightedStaticMeshes.Num();
+			++MeshIndex)
+		{
+			if (SlowTask.ShouldCancel())
+			{
+				BatchResult.bCancelled = true;
+				ResultMessages.Add(FTokenizedMessage::Create(
+					EMessageSeverity::Warning,
+					FText::Format(
+						LOCTEXT(
+							"BakeCancelled",
+							"Bake cancelled: {0} queued {0}|plural(one=Static Mesh was,other=Static Meshes were) not baked."),
+						PreflightedStaticMeshes.Num() - MeshIndex)));
+				break;
+			}
+
+			const FPreflightedStaticMesh& Preflighted =
+				PreflightedStaticMeshes[MeshIndex];
+			UStaticMesh& StaticMesh = *Preflighted.StaticMesh;
+			SlowTask.EnterProgressFrame(
+				1.0f,
+				FText::FromString(StaticMesh.GetName()));
+			const FFoliageBakerFeatureBakeItemResult ItemResult =
+				Feature.BakeStaticMesh(
+					StaticMesh,
+					*MaterialTemplate,
+					Preflighted.PreflightResult);
+
+			FFoliageBakerProxyBakeMeshResult& MeshResult =
+				BatchResult.MeshResults.AddDefaulted_GetRef();
+			MeshResult.StaticMesh = Preflighted.StaticMesh;
+			MeshResult.bSucceeded = ItemResult.bSucceeded;
+			MeshResult.Report = ItemResult.Report;
+			if (!ItemResult.bSucceeded)
+			{
+				ResultMessages.Add(MakeMeshResultMessage(
+					EMessageSeverity::Error,
+					StaticMesh,
+					MakeReportDetailText(StaticMesh, ItemResult.Report)));
+				continue;
+			}
+
+			++BakedCount;
+			MeshResult.CreatedAssets = ItemResult.CreatedAssets;
+			ResultMessages.Add(MakeMeshResultMessage(
+				EMessageSeverity::Info,
+				StaticMesh,
+				LOCTEXT("MeshBaked", "baked"),
+				ItemResult.CreatedAssets));
+			CreatedAssets.Append(ItemResult.CreatedAssets);
+		}
+	}
+
+	SyncCreatedAssetsToContentBrowser(CreatedAssets);
+	PublishResults(
+		ResultLogPage,
+		ResultMessages,
+		FText::Format(
+			LOCTEXT(
+				"BakeSummary",
+				"{0}: baked {1} of {2} {2}|plural(one=Static Mesh,other=Static Meshes)."),
+			Feature.DisplayName,
+			BakedCount,
+			StaticMeshes.Num()));
+	return BatchResult;
 }
 
 bool FFoliageBakerFeatureTool::HasExistingAsset(const FSoftObjectPath& AssetPath)
@@ -419,61 +604,6 @@ bool FFoliageBakerFeatureTool::HasExistingAsset(const FSoftObjectPath& AssetPath
 		return true;
 	}
 	return FPackageName::DoesPackageExist(AssetPath.GetLongPackageName());
-}
-
-bool FFoliageBakerFeatureTool::CanBakeFeature(
-	const bool bHasMaterialTemplate,
-	const bool bHasEnabledOutput,
-	const TArray<TObjectPtr<UStaticMesh>>& SourceStaticMeshes)
-{
-	return bHasMaterialTemplate
-		&& bHasEnabledOutput
-		&& HasAnyValidStaticMesh(SourceStaticMeshes);
-}
-
-FFoliageBakerFeatureBatchResult FFoliageBakerFeatureTool::RunBakeBatch(
-	const TArray<TObjectPtr<UStaticMesh>>& SourceStaticMeshes,
-	const FText& SlowTaskText,
-	const bool bAllowCancel,
-	const FString& ReportSeparator,
-	const FFoliageBakerBakeStaticMeshDelegate& BakeStaticMesh)
-{
-	FFoliageBakerFeatureBatchResult BatchResult;
-	const TArray<TStrongObjectPtr<UStaticMesh>> StaticMeshes =
-		GetUniqueValidStaticMeshes(SourceStaticMeshes);
-	BatchResult.TotalCount = StaticMeshes.Num();
-	if (!BakeStaticMesh.IsBound())
-	{
-		return BatchResult;
-	}
-
-	FScopedSlowTask SlowTask(StaticMeshes.Num(), SlowTaskText);
-	SlowTask.MakeDialog(bAllowCancel);
-	for (const TStrongObjectPtr<UStaticMesh>& StaticMesh : StaticMeshes)
-	{
-		if (!StaticMesh)
-		{
-			continue;
-		}
-		if (bAllowCancel && SlowTask.ShouldCancel())
-		{
-			break;
-		}
-
-		SlowTask.EnterProgressFrame(1.0f, FText::FromString(StaticMesh->GetName()));
-		const FFoliageBakerFeatureBakeItemResult ItemResult = BakeStaticMesh.Execute(*StaticMesh);
-		BatchResult.Report += ItemResult.Report + ReportSeparator;
-		if (ItemResult.bSucceeded)
-		{
-			++BatchResult.SuccessCount;
-			BatchResult.CreatedAssets.Append(ItemResult.CreatedAssets);
-		}
-		if (ItemResult.bCancelled)
-		{
-			break;
-		}
-	}
-	return BatchResult;
 }
 
 void FFoliageBakerFeatureTool::SyncCreatedAssetsToContentBrowser(
@@ -495,20 +625,70 @@ void FFoliageBakerFeatureTool::SyncCreatedAssetsToContentBrowser(
 	}
 }
 
-void FFoliageBakerFeatureTool::ShowMessage(const FText& Message)
+void FFoliageBakerFeatureTool::RegisterResultLog()
 {
-	FMessageDialog::Open(EAppMsgType::Ok, Message);
+	FMessageLogModule& MessageLogModule =
+		FModuleManager::LoadModuleChecked<FMessageLogModule>(TEXT("MessageLog"));
+	FMessageLogInitializationOptions InitializationOptions;
+	InitializationOptions.bShowPages = true;
+	MessageLogModule.RegisterLogListing(
+		ResultLogName,
+		LOCTEXT("ResultLogLabel", "Foliage Baker"),
+		InitializationOptions);
 }
 
-void FFoliageBakerFeatureTool::ShowBatchSummary(
-	const FFoliageBakerFeatureBatchResult& BatchResult,
-	const FText& SummaryFormat)
+void FFoliageBakerFeatureTool::UnregisterResultLog()
 {
-	ShowMessage(FText::Format(
-		SummaryFormat,
-		FText::AsNumber(BatchResult.SuccessCount),
-		FText::AsNumber(BatchResult.TotalCount),
-		FText::FromString(BatchResult.Report)));
+	if (FModuleManager::Get().IsModuleLoaded(TEXT("MessageLog")))
+	{
+		FModuleManager::GetModuleChecked<FMessageLogModule>(TEXT("MessageLog"))
+			.UnregisterLogListing(ResultLogName);
+	}
+}
+
+TSharedRef<FTokenizedMessage> FFoliageBakerFeatureTool::MakeMeshResultMessage(
+	const EMessageSeverity::Type Severity,
+	const UStaticMesh& StaticMesh,
+	const FText& ResultText,
+	const TArray<TStrongObjectPtr<UObject>>& LinkedAssets)
+{
+	const TSharedRef<FTokenizedMessage> Message =
+		FTokenizedMessage::Create(Severity);
+	Message->AddToken(FUObjectToken::Create(
+		&StaticMesh,
+		FText::FromString(StaticMesh.GetName())));
+	Message->AddToken(FTextToken::Create(ResultText));
+	for (const TStrongObjectPtr<UObject>& LinkedAsset : LinkedAssets)
+	{
+		if (LinkedAsset)
+		{
+			Message->AddToken(FUObjectToken::Create(
+				LinkedAsset.Get(),
+				FText::FromString(LinkedAsset->GetName())));
+		}
+	}
+	return Message;
+}
+
+FText FFoliageBakerFeatureTool::MakeReportDetailText(
+	const UStaticMesh& StaticMesh,
+	const FString& Report)
+{
+	FString Detail = Report;
+	Detail.RemoveFromStart(StaticMesh.GetName());
+	Detail.TrimStartAndEndInline();
+	return FText::FromString(Detail);
+}
+
+void FFoliageBakerFeatureTool::PublishResults(
+	const FText& PageLabel,
+	const TArray<TSharedRef<FTokenizedMessage>>& ResultMessages,
+	const FText& NotificationText)
+{
+	FMessageLog ResultLog(ResultLogName);
+	ResultLog.NewPage(PageLabel);
+	ResultLog.AddMessages(ResultMessages);
+	ResultLog.Notify(NotificationText, EMessageSeverity::Info, true);
 }
 
 #undef LOCTEXT_NAMESPACE
