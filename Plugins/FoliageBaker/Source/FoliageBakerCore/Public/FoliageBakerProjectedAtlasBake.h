@@ -37,7 +37,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		FInputs(
 			const UStaticMesh& InSourceStaticMesh,
 			const FBoxSphereBounds& InSourceLODBounds,
-			const FBoxSphereBounds& InFixedFrameWPOBounds,
 			const TArray<PlaneCover::FSourceTriangle>& InTriangles,
 			const FFoliageBakerBakeMaterialOverrideSet& InBakeMaterialOverrides,
 			const TArray<PlaneCover::FPlaneProxyPlaneInfo>& InPlaneInfos,
@@ -45,7 +44,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 			const PlaneCover::FPlaneProxySettings& InSettings)
 			: SourceStaticMesh(InSourceStaticMesh)
 			, SourceLODBounds(InSourceLODBounds)
-			, FixedFrameWPOBounds(InFixedFrameWPOBounds)
 			, Triangles(InTriangles)
 			, BakeMaterialOverrides(InBakeMaterialOverrides)
 			, PlaneInfos(InPlaneInfos)
@@ -56,7 +54,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 
 		const UStaticMesh& SourceStaticMesh;
 		FBoxSphereBounds SourceLODBounds;
-		FBoxSphereBounds FixedFrameWPOBounds;
 		const TArray<PlaneCover::FSourceTriangle>& Triangles;
 		const FFoliageBakerBakeMaterialOverrideSet& BakeMaterialOverrides;
 		const TArray<PlaneCover::FPlaneProxyPlaneInfo>& PlaneInfos;
@@ -85,7 +82,7 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		// RGB: BaseColor; A: masked-shader coverage (0 or 255 at mip 0).
 		TArray<FColor> ColorAtlasPixels;
 		// RG: octahedral normal in the policy's normal frame; B: trunk 128 / leaf 255.
-		// A: shared WPO-bounds depth, near 1 / far 0; uncovered pixels store 128.
+		// A: shared source-LOD-bounds depth, near 1 / far 0; uncovered pixels store 128.
 		TArray<FColor> NormalPixels;
 		TArray<FColor> PRTShadowPixels;
 		FStats Stats;

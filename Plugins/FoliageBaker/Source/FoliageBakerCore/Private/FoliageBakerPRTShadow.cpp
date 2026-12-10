@@ -82,8 +82,8 @@ namespace UE::FoliageBaker::PRTShadow
 		bool CaptureShadowDepth(
 			const UStaticMesh& SourceMesh,
 			const FBoxSphereBounds& SourceLODBounds,
-			const FBoxSphereBounds& FixedFrameBounds,
-			const TArray<PlaneCover::FSourceTriangle>& BakeTriangles,
+			const FBoxSphereBounds& CaptureBounds,
+			const TArray<PlaneCover::FSourceTriangle>& Triangles,
 			const TArray<int32>& TriangleIndices,
 			const TArray<int32>& MaterialIndices,
 			const FFoliageBakerBakeMaterialOverrideSet& MaterialOverrides,
@@ -101,7 +101,7 @@ namespace UE::FoliageBaker::PRTShadow
 			Request.ProjectionMaxU = Projection.MaxU;
 			Request.ProjectionMinV = Projection.MinV;
 			Request.ProjectionMaxV = Projection.MaxV;
-			Request.SourceBounds = FixedFrameBounds;
+			Request.SourceBounds = CaptureBounds;
 			Request.bFlipProjectionV = true;
 			Request.bBakeBaseColor = false;
 			Request.bBakeObjectSpaceNormal = false;
@@ -121,7 +121,7 @@ namespace UE::FoliageBaker::PRTShadow
 				int32 MatchingTriangleCount = 0;
 				FString NoGeometryReason;
 				if (!ProjectedMaterialBake::BuildPlaneSideBakeInputs(
-						BakeTriangles,
+						Triangles,
 						TriangleIndices,
 						NoCrackReduction,
 						Projection,
@@ -218,21 +218,20 @@ namespace UE::FoliageBaker::PRTShadow
 	bool FBaker::CaptureShadowMaps(
 		const UStaticMesh& SourceMesh,
 		const FBoxSphereBounds& SourceLODBounds,
-		const FBoxSphereBounds& FixedFrameBounds,
-		const TArray<PlaneCover::FSourceTriangle>& BakeTriangles,
-		const TArray<PlaneCover::FSourceTriangle>& FixedFrameTriangles,
+		const FBoxSphereBounds& CaptureBounds,
+		const TArray<PlaneCover::FSourceTriangle>& Triangles,
 		const FFoliageBakerBakeMaterialOverrideSet& MaterialOverrides,
 		FString& OutError)
 	{
-		SourceBounds = FixedFrameBounds;
+		SourceBounds = CaptureBounds;
 		ShadowMaps.Reset(HemisphereSampleCount);
 		TArray<int32> TriangleIndices;
-		TriangleIndices.Reserve(BakeTriangles.Num());
+		TriangleIndices.Reserve(Triangles.Num());
 		TSet<int32> MaterialSet;
-		for (int32 Index = 0; Index < BakeTriangles.Num(); ++Index)
+		for (int32 Index = 0; Index < Triangles.Num(); ++Index)
 		{
 			TriangleIndices.Add(Index);
-			MaterialSet.Add(BakeTriangles[Index].MaterialIndex);
+			MaterialSet.Add(Triangles[Index].MaterialIndex);
 		}
 		TArray<int32> MaterialIndices = MaterialSet.Array();
 		MaterialIndices.Sort();
@@ -256,9 +255,9 @@ namespace UE::FoliageBaker::PRTShadow
 			FShadowMap& Map = ShadowMaps.AddDefaulted_GetRef();
 			Map.SampleBasis = FVector4f(
 				1.0f, static_cast<float>(Direction.X), static_cast<float>(Direction.Y), static_cast<float>(Direction.Z));
-			Map.Size = BuildShadowProjection(FixedFrameTriangles, SourceBounds, Direction, Map.Projection);
+			Map.Size = BuildShadowProjection(Triangles, SourceBounds, Direction, Map.Projection);
 			if (!CaptureShadowDepth(
-					SourceMesh, SourceLODBounds, SourceBounds, BakeTriangles, TriangleIndices,
+					SourceMesh, SourceLODBounds, SourceBounds, Triangles, TriangleIndices,
 					MaterialIndices, MaterialOverrides, Map.Projection, Map.Size,
 					Map.TriangleIdAndDepth, OutError))
 			{

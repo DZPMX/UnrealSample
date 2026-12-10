@@ -32,9 +32,8 @@ namespace UE::FoliageBaker::PRTShadow
 		bool CaptureShadowMaps(
 			const UStaticMesh& SourceMesh,
 			const FBoxSphereBounds& SourceLODBounds,
-			const FBoxSphereBounds& FixedFrameBounds,
-			const TArray<PlaneCover::FSourceTriangle>& BakeTriangles,
-			const TArray<PlaneCover::FSourceTriangle>& FixedFrameTriangles,
+			const FBoxSphereBounds& CaptureBounds,
+			const TArray<PlaneCover::FSourceTriangle>& Triangles,
 			const FFoliageBakerBakeMaterialOverrideSet& MaterialOverrides,
 			FString& OutError);
 

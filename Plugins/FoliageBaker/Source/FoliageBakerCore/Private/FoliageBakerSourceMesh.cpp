@@ -117,54 +117,6 @@ bool FFoliageBakerSourceMeshReader::Read(
 	MakeBakeTexturesFullyAvailable(
 		ReferencedMaterialIndices,
 		OutData.BakeMaterialOverrides);
-
-	FFoliageBakerFixedFrameWPOResult FixedFrameWPO;
-	if (!FFoliageBakerMaskedMaterialBaker::EvaluateFixedFrameWorldPositionOffset(
-			OutData.SourceLODBounds,
-			OutData.Triangles,
-			OutData.BakeMaterialOverrides,
-			FixedFrameWPO,
-			OutError))
-	{
-		return false;
-	}
-	const int32 EvaluatedVertexCount = OutData.Triangles.Num() * 3;
-	const int32 NonFiniteCulledTriangleCount =
-		OutData.Triangles.Num() - FixedFrameWPO.Triangles.Num();
-	TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>
-		RetainedSourceTriangles;
-	RetainedSourceTriangles.Reserve(
-		FixedFrameWPO.RetainedSourceTriangleIndices.Num());
-	for (const int32 SourceTriangleIndex :
-		FixedFrameWPO.RetainedSourceTriangleIndices)
-	{
-		RetainedSourceTriangles.Add(
-			MoveTemp(OutData.Triangles[SourceTriangleIndex]));
-	}
-	OutData.Triangles = MoveTemp(RetainedSourceTriangles);
-	OutData.FixedFrameWPOTriangles = MoveTemp(FixedFrameWPO.Triangles);
-	OutData.FixedFrameWPOBounds = FixedFrameWPO.Bounds;
-
-	double MaximumDisplacement = 0.0;
-	for (int32 TriangleIndex = 0;
-		TriangleIndex < OutData.FixedFrameWPOTriangles.Num();
-		++TriangleIndex)
-	{
-		for (int32 Corner = 0; Corner < 3; ++Corner)
-		{
-			MaximumDisplacement = FMath::Max(
-				MaximumDisplacement,
-				FVector::Distance(
-					OutData.Triangles[TriangleIndex].Vertices[Corner],
-					OutData.FixedFrameWPOTriangles[TriangleIndex].Vertices[Corner]));
-		}
-	}
-	OutData.WorldPositionOffsetStats.EvaluatedVertexCount =
-		EvaluatedVertexCount;
-	OutData.WorldPositionOffsetStats.NonFiniteCulledTriangleCount =
-		NonFiniteCulledTriangleCount;
-	OutData.WorldPositionOffsetStats.MaximumDisplacement =
-		MaximumDisplacement;
 	return true;
 }
 

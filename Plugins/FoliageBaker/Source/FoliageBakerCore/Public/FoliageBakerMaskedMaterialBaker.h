@@ -1,7 +1,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "FoliageBakerPlaneCover.h"
 #include "MaterialBakingStructures.h"
 #include "MeshDescription.h"
 #include "UObject/StrongObjectPtr.h"
@@ -109,21 +108,12 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerDepthCorrectTileResult
 	TArray<FColor> SourceTriangleIdAndDepth;
 };
 
-struct FOLIAGEBAKERCORE_API FFoliageBakerFixedFrameWPOResult
-{
-	FBoxSphereBounds Bounds = FBoxSphereBounds(ForceInitToZero);
-	TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle> Triangles;
-	// Source triangle indices retained after treating non-finite WPO positions
-	// as triangle-level geometry cuts. Kept parallel with Triangles.
-	TArray<int32> RetainedSourceTriangleIndices;
-};
-
 /**
  * Renders projected material data through the source material's real masked
  * base-pass path. The output modes therefore use the real OpacityMask graph,
- * OpacityMaskClipValue, two-sided facing and
- * World Position Offset. Bake GameTime and RealTime are fixed at zero, while
- * material Displacement remains disabled.
+ * OpacityMaskClipValue and two-sided facing. Bake GameTime and RealTime are
+ * fixed at zero, while material World Position Offset and Displacement remain
+ * disabled, so captures use the source positions.
  *
  * This intentionally lives in FoliageBakerCore so all proxy generators can
  * share it without modifying Engine MaterialBaking sources.
@@ -131,21 +121,6 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerFixedFrameWPOResult
 class FOLIAGEBAKERCORE_API FFoliageBakerMaskedMaterialBaker final
 {
 public:
-	/**
-	 * Evaluates the selected-LOD vertices through the same source-material WPO
-	 * path used by Bake, with GameTime and RealTime fixed at zero. The returned
-	 * triangle positions are for capture bounds/projection only; formal material
-	 * Bake must continue to submit the original positions so WPO is applied once.
-	 * A triangle with any non-finite WPO vertex is omitted from both inputs via
-	 * RetainedSourceTriangleIndices, matching GPU primitive rejection semantics.
-	 */
-	static bool EvaluateFixedFrameWorldPositionOffset(
-		const FBoxSphereBounds& PrimitiveBounds,
-		const TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>& SourceTriangles,
-		const FFoliageBakerBakeMaterialOverrideSet& BakeMaterialOverrides,
-		FFoliageBakerFixedFrameWPOResult& OutResult,
-		FString& OutError);
-
 	static bool BakeDepthCorrectTile(
 		const FFoliageBakerDepthCorrectTileRequest& Request,
 		FFoliageBakerDepthCorrectTileResult& OutResult,

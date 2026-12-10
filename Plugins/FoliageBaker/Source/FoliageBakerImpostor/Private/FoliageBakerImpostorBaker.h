@@ -5,7 +5,6 @@
 
 class UMaterialInstanceConstant;
 class UStaticMesh;
-class UTexture2D;
 class UFoliageBakerImpostorSettings;
 struct FFoliageBakerProxyPreflightRequest;
 struct FFoliageBakerProxyPreflightResult;
@@ -13,11 +12,6 @@ struct FFoliageBakerProxyPreflightResult;
 struct FFoliageBakerImpostorBakeResult
 {
 	bool bSucceeded = false;
-	TStrongObjectPtr<UStaticMesh> ProxyMesh;
-	TStrongObjectPtr<UTexture2D> BaseColorAlphaMaskTexture;
-	TStrongObjectPtr<UTexture2D> NormalMaskDepthTexture;
-	TStrongObjectPtr<UTexture2D> PRTShadowTexture;
-	TStrongObjectPtr<UMaterialInstanceConstant> MaterialInstance;
 	TArray<TStrongObjectPtr<UObject>> CreatedAssets;
 	FString Report;
 };

@@ -183,7 +183,7 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 			TileRequest.ProjectionMaxU = PlaneInfo.MaxU;
 			TileRequest.ProjectionMinV = PlaneInfo.MinV;
 			TileRequest.ProjectionMaxV = PlaneInfo.MaxV;
-			TileRequest.SourceBounds = Inputs.FixedFrameWPOBounds;
+			TileRequest.SourceBounds = Inputs.SourceLODBounds;
 			TileRequest.bFlipProjectionV =
 				Inputs.Settings.AtlasVConvention
 				== PlaneCover::EAtlasVConvention::
@@ -715,7 +715,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 			const FInputs PrepassInputs(
 				Inputs.SourceStaticMesh,
 				Inputs.SourceLODBounds,
-				Inputs.FixedFrameWPOBounds,
 				Inputs.Triangles,
 				Inputs.BakeMaterialOverrides,
 				PrepassPlaneInfos,
