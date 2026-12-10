@@ -3,16 +3,18 @@
 Run headless:
     blender --background --factory-startup --python build_wooden_figure.py -- <output_dir> [<preview_dir>]
 
-Writes <output_dir>/WoodenFigure.blend, <output_dir>/WoodenFigure.fbx and <output_dir>/WoodenFigure_timings.json
-(cancel windows and charge sections for the Unreal montages). When <preview_dir> is given, renders a contact
+Writes <output_dir>/WoodenFigure.blend, <output_dir>/WoodenFigure.fbx, <output_dir>/WoodenShield.fbx (the shield
+alone, for the thrown shield) and <output_dir>/WoodenFigure_timings.json (cancel windows, montage sections and the
+shield release time for the Unreal montages). When <preview_dir> is given, renders a contact
 sheet per animation (Eevee) into it for review.
 
 Scene units are centimetres (unit scale 0.01), so the FBX declares centimetres and Unreal imports it
 without unit conversion: bones keep a scale of 1.
 
 The figure faces -Y (Blender front view), +Z is up, and its right side is -X. It has no arms: its
-left hand (a floating shield_hand bone) holds the shield at its left side and its right hand (a floating
-sword_hand bone) holds the sword upright in front of the body, slightly to the right.
+left hand (a floating shield_hand bone) holds the shield at its front-left and its right hand (a floating
+sword_hand bone) holds the sword upright at its front-right, mirror images of each other. The bind pose keeps
+the sword and shield where they are modelled; every animation places the hands from the stance (REST_POSE).
 Motion reference: the wooden figure in WalkingFat's "BOTW style grass" demo. Idle keeps the body still
 while the floating hands drift; walking is a rigid side-to-side rocking on the rounded bottom with a
 small lift at each extreme, and the two hands swing like arms in opposite phase.
@@ -33,20 +35,28 @@ BODY_RADIUS = 32.0
 BODY_HEIGHT = 128.0
 
 # Wooden training sword held point-up in the right hand; the hand bone sits at the middle of the grip
-# and the blade sticks out above the head.
-SWORD_HAND_REST = Vector((-16.0, -(BODY_RADIUS + 12.0), 48.0))
+# and the blade sticks out above the head. Modelled in front of the body, slightly to the right (the bind pose).
+SWORD_HAND_BIND = Vector((-16.0, -(BODY_RADIUS + 12.0), 48.0))
 SWORD_GRIP = (5.0, 5.0, 20.0)                   # width, depth, length
 SWORD_GUARD = (28.0, 6.0, 6.0)
 SWORD_BLADE = (12.0, 4.0, 84.0)
 
-# Plank shield held in the left hand beside the body (+X), a little forward, with a clear gap.
+# Plank shield held in the left hand. Modelled beside the body (+X), a little forward, facing +X (the bind
+# pose): the thrown shield takes the skinned shield's place assuming its bind-pose axes are the mesh's.
 SHIELD_SIZE = (5.0, 34.0, 46.0)                 # thickness (X), width (Y), height (Z)
-SHIELD_CENTER = Vector((BODY_RADIUS + 20.0, -6.0, 56.0))
+SHIELD_HAND_BIND = Vector((BODY_RADIUS + 20.0, -6.0, 56.0))
 
 BEVEL_WIDTH = 0.9
 WOOD_COLOR = (0.55, 0.30, 0.13, 1.0)  # linear; matches M_WoodenFigure in Unreal
 
 # --- Motion --------------------------------------------------------------------------------------
+# Stance: the sword hand at the front-right and the shield hand at the front-left, mirror images of each other,
+# with the sword's flat and the shield's face both turned straight out from the body. The azimuth is each hand's
+# angle from the front (the sword hand's to the right, the shield hand's to the left).
+STANCE_HAND_AZIMUTH = 60.0
+STANCE_HAND_RADIUS = BODY_RADIUS + 20.0  # from the body axis to each hand
+STANCE_HAND_HEIGHT = 56.0
+
 # Each loop is keyed on frames 0..length with the last key equal to the first, so it loops seamlessly.
 IDLE = dict(length=60, body_roll=0.8, hand_bob=2.5, shield_yaw=4.0, hand_drift=0.8, sword_pitch=3.0)
 WALK = dict(length=16, body_roll=12.0, body_lift=2.5, body_yaw=5.0, body_pitch=3.0,
@@ -59,8 +69,8 @@ BONES = {
     # name: (head, tail, parent)
     "root": (Vector((0, 0, 0)), Vector((0, 0, 20)), None),
     "body": (Vector((0, 0, 0)), Vector((0, 0, BODY_HEIGHT)), "root"),
-    "shield_hand": (SHIELD_CENTER, SHIELD_CENTER + Vector((0, 0, 20)), "root"),
-    "sword_hand": (SWORD_HAND_REST, SWORD_HAND_REST + Vector((0, 0, 20)), "root"),
+    "shield_hand": (SHIELD_HAND_BIND, SHIELD_HAND_BIND + Vector((0, 0, 20)), "root"),
+    "sword_hand": (SWORD_HAND_BIND, SWORD_HAND_BIND + Vector((0, 0, 20)), "root"),
 }
 
 
@@ -74,10 +84,15 @@ def reset_scene():
     return scene
 
 
+def principled_bsdf(material):
+    """The material's default Principled BSDF node, found by type: its name follows Blender's interface language."""
+    return next(node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+
+
 def make_material():
     material = bpy.data.materials.new("M_Wood")
     material.use_nodes = True
-    bsdf = material.node_tree.nodes["Principled BSDF"]
+    bsdf = principled_bsdf(material)
     bsdf.inputs["Base Color"].default_value = WOOD_COLOR
     bsdf.inputs["Roughness"].default_value = 0.65
     return material
@@ -120,7 +135,7 @@ def build_mesh(material):
     body = add_body(material)
     bind_to_bone(body, "body")
 
-    hand = SWORD_HAND_REST
+    hand = SWORD_HAND_BIND
     guard_z = hand.z + SWORD_GRIP[2] / 2 + SWORD_GUARD[2] / 2
     blade_z = hand.z + SWORD_GRIP[2] / 2 + SWORD_GUARD[2] + SWORD_BLADE[2] / 2
     sword_parts = [
@@ -131,7 +146,7 @@ def build_mesh(material):
     for part in sword_parts:
         bind_to_bone(part, "sword_hand")
 
-    shield = add_box("Shield", SHIELD_SIZE, SHIELD_CENTER, material)
+    shield = add_box("Shield", SHIELD_SIZE, SHIELD_HAND_BIND, material)
     bind_to_bone(shield, "shield_hand")
 
     bpy.ops.object.select_all(action="DESELECT")
@@ -178,10 +193,19 @@ def key_bone_matrix(rig, bone_name, frame, world_rotation, world_offset):
     pose_bone.keyframe_insert("location", frame=frame)
 
 
+def euler_matrix(rotation_deg):
+    """An XYZ Euler rotation (degrees) as a matrix."""
+    return Euler([math.radians(a) for a in rotation_deg], "XYZ").to_matrix()
+
+
 def key_bone(rig, bone_name, frame, world_rotation_deg=(0, 0, 0), world_offset=(0, 0, 0)):
     """Key a bone with an XYZ Euler rotation (degrees) and offset given in armature (world) axes around its head."""
-    world = Euler([math.radians(a) for a in world_rotation_deg], "XYZ").to_matrix()
-    key_bone_matrix(rig, bone_name, frame, world, world_offset)
+    key_bone_matrix(rig, bone_name, frame, euler_matrix(world_rotation_deg), world_offset)
+
+
+def key_hand(rig, bone_name, frame, world_rotation, world_position):
+    """Key a floating hand bone at a rotation (from its bind pose) and a position, both in armature (world) axes."""
+    key_bone_matrix(rig, bone_name, frame, world_rotation, world_position - BONES[bone_name][0])
 
 
 def new_action(rig, name, length):
@@ -196,41 +220,53 @@ def new_action(rig, name, length):
 
 
 def build_idle(rig):
-    """Body still; both floating hands drift slowly, out of phase with each other."""
+    """Body still; both floating hands drift slowly about the stance, out of phase with each other."""
     p = IDLE
     new_action(rig, "Idle", p["length"])
+    stance = hand_placements(REST_POSE)
+    shield_rotation, shield_position = stance["shield_hand"]
+    sword_rotation, sword_position = stance["sword_hand"]
     for frame in range(0, p["length"] + 1, 5):
         phase = 2 * math.pi * frame / p["length"]
         key_bone(rig, "body", frame, (0, p["body_roll"] * math.sin(phase), 0))
-        key_bone(rig, "shield_hand", frame, (0, 0, p["shield_yaw"] * math.sin(phase + 1.0)),
-                 (p["hand_drift"] * math.sin(phase + 0.5), 0, p["hand_bob"] * math.sin(phase)))
-        key_bone(rig, "sword_hand", frame, (p["sword_pitch"] * math.sin(phase + math.pi + 1.0), 0, 0),
-                 (p["hand_drift"] * math.sin(phase + math.pi + 0.5), 0, p["hand_bob"] * math.sin(phase + math.pi)))
+        shield_turn = euler_matrix((0, 0, p["shield_yaw"] * math.sin(phase + 1.0)))
+        shield_drift = Vector((p["hand_drift"] * math.sin(phase + 0.5), 0, p["hand_bob"] * math.sin(phase)))
+        key_hand(rig, "shield_hand", frame, shield_turn @ shield_rotation, shield_position + shield_drift)
+        sword_tilt = euler_matrix((p["sword_pitch"] * math.sin(phase + math.pi + 1.0), 0, 0))
+        sword_drift = Vector((p["hand_drift"] * math.sin(phase + math.pi + 0.5), 0,
+                              p["hand_bob"] * math.sin(phase + math.pi)))
+        key_hand(rig, "sword_hand", frame, sword_tilt @ sword_rotation, sword_position + sword_drift)
 
 
-def hand_follow_offset(rest, roll, pitch):
-    """Offset of a floating hand that follows the body's forward lean and part of its roll (its rest position
-    rotated about the body pivot), so the held sword keeps clear of the body."""
+def follow_body(position, roll, pitch):
+    """A floating hand's stance position carried along by the body's forward lean and part of its roll (rotated
+    about the body pivot), so the held sword keeps clear of the body."""
     follow = Matrix.Rotation(math.radians(pitch), 3, "X") @ Matrix.Rotation(math.radians(roll * HAND_BODY_FOLLOW), 3, "Y")
-    return follow @ rest - rest
+    return follow @ position
 
 
 def build_locomotion(rig, name, p):
     """Rigid rocking gait: roll side to side on the rounded bottom, lift at each extreme, swing both hands like arms."""
     new_action(rig, name, p["length"])
+    stance = hand_placements(REST_POSE)
+    shield_rotation, shield_position = stance["shield_hand"]
+    sword_rotation, sword_position = stance["sword_hand"]
     for frame in range(p["length"] + 1):
         phase = 2 * math.pi * frame / p["length"]
         swing = math.sin(phase)
         roll = p["body_roll"] * swing
         lift = p["body_lift"] * abs(swing)
         bob = lift + p["hand_bob"] * abs(swing)
+        hand_roll = roll * HAND_BODY_FOLLOW
         key_bone(rig, "body", frame, (p["body_pitch"], roll, p["body_yaw"] * swing), (0, 0, lift))
         # The left hand turns the shield between edge-on and face-on as it swings forward and back.
-        key_bone(rig, "shield_hand", frame, (p["body_pitch"], roll * HAND_BODY_FOLLOW, p["shield_yaw"] * swing),
-                 hand_follow_offset(SHIELD_CENTER, roll, p["body_pitch"]) + Vector((0, -p["hand_swing"] * swing, bob)))
+        key_hand(rig, "shield_hand", frame,
+                 euler_matrix((p["body_pitch"], hand_roll, p["shield_yaw"] * swing)) @ shield_rotation,
+                 follow_body(shield_position, roll, p["body_pitch"]) + Vector((0, -p["hand_swing"] * swing, bob)))
         # The right hand swings in the opposite phase, tipping the upright sword forward and back.
-        key_bone(rig, "sword_hand", frame, (p["body_pitch"] + p["sword_pitch"] * swing, roll * HAND_BODY_FOLLOW, 0),
-                 hand_follow_offset(SWORD_HAND_REST, roll, p["body_pitch"]) + Vector((0, p["hand_swing"] * swing, bob)))
+        key_hand(rig, "sword_hand", frame,
+                 euler_matrix((p["body_pitch"] + p["sword_pitch"] * swing, hand_roll, 0)) @ sword_rotation,
+                 follow_body(sword_position, roll, p["body_pitch"]) + Vector((0, p["hand_swing"] * swing, bob)))
 
 
 # --- Attacks -------------------------------------------------------------------------------------
@@ -238,6 +274,8 @@ def build_locomotion(rig, name, p):
 # forward pitch about the pivot (they do not follow its roll). Azimuths are in degrees around the body axis:
 # 0 = front (-Y), +90 = the figure's right (-X), -90 = its left (+X). Body yaw is positive toward the left.
 # Blade elevation: 90 = pointing up (the rest pose), 0 = horizontal along the blade azimuth, negative = down.
+# The sword's flat faces along the blade azimuth while it points up; the shield faces straight out from the
+# body along its azimuth, turned further by shield_turn (positive toward the left, like body yaw).
 #
 # Rhythm reference: Link's one-handed sword in Breath of the Wild (30 fps). Each combo hit winds up for 2-3
 # frames, strikes in 3 and then holds almost still for about 5 frames before the next hit may start; the
@@ -248,18 +286,11 @@ def azimuth_vector(azimuth_deg):
     return Vector((-math.sin(angle), -math.cos(angle), 0.0))
 
 
-def horizontal_polar(position):
-    return (math.degrees(math.atan2(-position.x, -position.y)), math.hypot(position.x, position.y), position.z)
-
-
-SWORD_REST_AZIMUTH, SWORD_REST_RADIUS, SWORD_REST_HEIGHT = horizontal_polar(SWORD_HAND_REST)
-SHIELD_REST_AZIMUTH, SHIELD_REST_RADIUS, SHIELD_REST_HEIGHT = horizontal_polar(SHIELD_CENTER)
-
-REST_POSE = dict(
+REST_POSE = dict(  # the stance
     body_yaw=0.0, body_pitch=0.0, body_roll=0.0, lift=0.0,
-    sword_azimuth=SWORD_REST_AZIMUTH, sword_radius=SWORD_REST_RADIUS, sword_height=SWORD_REST_HEIGHT,
-    blade_azimuth=0.0, blade_elevation=90.0,
-    shield_azimuth=SHIELD_REST_AZIMUTH, shield_radius=SHIELD_REST_RADIUS, shield_height=SHIELD_REST_HEIGHT,
+    sword_azimuth=STANCE_HAND_AZIMUTH, sword_radius=STANCE_HAND_RADIUS, sword_height=STANCE_HAND_HEIGHT,
+    blade_azimuth=STANCE_HAND_AZIMUTH, blade_elevation=90.0,
+    shield_azimuth=-STANCE_HAND_AZIMUTH, shield_radius=STANCE_HAND_RADIUS, shield_height=STANCE_HAND_HEIGHT,
     shield_turn=0.0,
 )
 
@@ -389,7 +420,55 @@ SPIN_ATTACK = dict(length=27, start=CHARGE_POSE, keys=[
     (27, "inout", pose(body_yaw=360.0)),
 ])
 
-# Right-button whirlwind: continuous turning at a constant rate, one turn per loop.
+# Shield throw (left hand, side-arm), one action in three montage sections: "Raise" winds the body left with
+# the shield drawn back behind the left side; "Aiming" holds that wind-up, breathing, and loops while the throw
+# input is held; "Throw" unwinds right and whips the shield out to the front, where it leaves the hand at the
+# "release" frame, then follows through and recovers. Releasing the input during "Raise" goes straight on to
+# "Throw", so a tap throws as soon as the wind-up is reached. The thrown shield flies on as a separate actor,
+# so the hand's pose after the release is not seen.
+THROW_WINDUP = pose(body_yaw=40.0, body_pitch=-5.0, body_roll=4.0,
+                    shield_azimuth=-150.0, shield_radius=46.0, shield_height=70.0, shield_turn=25.0)
+THROW_AIM_BREATH = dict(THROW_WINDUP, body_roll=4.6, shield_radius=45.2, shield_height=71.2)
+THROW_RELEASE = pose(body_yaw=-30.0, body_pitch=12.0, body_roll=-4.0,
+                     shield_azimuth=-20.0, shield_radius=60.0, shield_height=68.0, shield_turn=-10.0)
+THROW_OVERSHOOT = pose(body_yaw=-36.0, body_pitch=13.0, body_roll=-5.0,
+                       shield_azimuth=-5.0, shield_radius=62.0, shield_height=66.0, shield_turn=-14.0)
+THROW_HOLD = pose(body_yaw=-33.0, body_pitch=11.0, body_roll=-4.0,
+                  shield_azimuth=-10.0, shield_radius=60.0, shield_height=66.0, shield_turn=-12.0)
+SHIELD_THROW = dict(length=48, sections={"Raise": 0, "Aiming": 8, "Throw": 24}, release=28, cancel_window_start=36,
+                    start=REST_POSE, keys=[
+    (8, "inout", THROW_WINDUP),
+    (16, "inout", THROW_AIM_BREATH),
+    (24, "inout", THROW_WINDUP),
+    (28, "in", THROW_RELEASE),
+    (29, "out", THROW_OVERSHOOT),
+    (36, "out", THROW_HOLD),
+    (48, "inout", REST_POSE),
+])
+
+# Shield recall, one action in three montage sections: "Reach" turns the shield side forward and holds the
+# (empty) shield hand out at chest height; "Waiting" breathes in place and loops until the shield arrives;
+# "Catch" knocks the hand back and the body with it, settles, and recovers. The hand waits where the shield
+# lands, so the catch pose is the reach pose.
+RECALL_REACH = pose(body_yaw=-15.0, body_pitch=3.0,
+                    sword_azimuth=40.0, sword_height=44.0, blade_azimuth=40.0, blade_elevation=80.0,
+                    shield_azimuth=-40.0, shield_radius=62.0, shield_height=74.0, shield_turn=35.0)
+RECALL_BREATH = dict(RECALL_REACH, body_roll=0.6, shield_radius=61.2, shield_height=75.2)
+RECALL_IMPACT = dict(RECALL_REACH, body_yaw=-10.0, body_pitch=-1.0, body_roll=2.0,
+                     shield_azimuth=-52.0, shield_radius=50.0, shield_height=70.0, shield_turn=26.0)
+RECALL_SETTLE = dict(RECALL_REACH, body_yaw=-13.0, body_pitch=1.0,
+                     shield_azimuth=-44.0, shield_radius=57.0, shield_height=73.0, shield_turn=32.0)
+SHIELD_RECALL = dict(length=44, sections={"Reach": 0, "Waiting": 8, "Catch": 24}, cancel_window_start=35,
+                     start=REST_POSE, keys=[
+    (8, "inout", RECALL_REACH),
+    (16, "inout", RECALL_BREATH),
+    (24, "inout", RECALL_REACH),
+    (26, "out", RECALL_IMPACT),
+    (35, "inout", RECALL_SETTLE),
+    (44, "inout", REST_POSE),
+])
+
+# Whirlwind: continuous turning at a constant rate, one turn per loop.
 WHIRLWIND = dict(length=15, sword=dict(azimuth=90.0, height=64.0, elevation=-8.0, radius=55.0),
                  shield_azimuth=-95.0, shield_radius=46.0, body_wobble=2.0)
 
@@ -417,20 +496,24 @@ def eased_pose(start, keys, frame):
     return dict(previous)
 
 
+def hand_placements(p):
+    """Each floating hand's rotation (from its bind pose) and position for a pose's hand parameters, in the body's
+    frame before its yaw and lean. The sword is modelled with its flat facing front (-Y) and the shield facing +X."""
+    sword_position = azimuth_vector(p["sword_azimuth"]) * p["sword_radius"] + Vector((0.0, 0.0, p["sword_height"]))
+    sword_rotation = (Matrix.Rotation(math.radians(-p["blade_azimuth"]), 3, "Z")
+                      @ Matrix.Rotation(math.radians(90.0 - p["blade_elevation"]), 3, "X"))
+    shield_position = azimuth_vector(p["shield_azimuth"]) * p["shield_radius"] + Vector((0.0, 0.0, p["shield_height"]))
+    shield_rotation = Matrix.Rotation(math.radians(-90.0 - p["shield_azimuth"] + p["shield_turn"]), 3, "Z")
+    return {"sword_hand": (sword_rotation, sword_position), "shield_hand": (shield_rotation, shield_position)}
+
+
 def key_pose(rig, frame, p):
     body_turn = Matrix.Rotation(math.radians(p["body_yaw"]), 3, "Z")
     hand_frame = body_turn @ Matrix.Rotation(math.radians(p["body_pitch"]), 3, "X")  # yaw and forward lean, no roll
     lift = Vector((0.0, 0.0, p["lift"]))
     key_bone(rig, "body", frame, (p["body_pitch"], p["body_roll"], p["body_yaw"]), lift)
-
-    sword_hand = azimuth_vector(p["sword_azimuth"]) * p["sword_radius"] + Vector((0.0, 0.0, p["sword_height"]))
-    blade = (Matrix.Rotation(math.radians(-p["blade_azimuth"]), 3, "Z")
-             @ Matrix.Rotation(math.radians(90.0 - p["blade_elevation"]), 3, "X"))
-    key_bone_matrix(rig, "sword_hand", frame, hand_frame @ blade, hand_frame @ sword_hand + lift - SWORD_HAND_REST)
-
-    shield_hand = azimuth_vector(p["shield_azimuth"]) * p["shield_radius"] + Vector((0.0, 0.0, p["shield_height"]))
-    shield = Matrix.Rotation(math.radians(SHIELD_REST_AZIMUTH - p["shield_azimuth"] + p["shield_turn"]), 3, "Z")
-    key_bone_matrix(rig, "shield_hand", frame, hand_frame @ shield, hand_frame @ shield_hand + lift - SHIELD_CENTER)
+    for bone_name, (rotation, position) in hand_placements(p).items():
+        key_hand(rig, bone_name, frame, hand_frame @ rotation, hand_frame @ position + lift)
 
 
 def key_eased_frames(rig, start, keys, length):
@@ -476,6 +559,11 @@ def write_timings(path):
         "cancel_window_start": {name: spec["cancel_window_start"] / FPS for name, spec in LIGHT_ATTACKS.items()},
         "charge_sections": {"Enter": 0.0, "Charging": CHARGE["enter_length"] / FPS,
                             "Charged": (CHARGE["enter_length"] + CHARGE["loop_length"]) / FPS},
+        "shield_throw": {"sections": {name: frame / FPS for name, frame in SHIELD_THROW["sections"].items()},
+                         "release": SHIELD_THROW["release"] / FPS,
+                         "cancel_window_start": SHIELD_THROW["cancel_window_start"] / FPS},
+        "shield_recall": {"sections": {name: frame / FPS for name, frame in SHIELD_RECALL["sections"].items()},
+                          "cancel_window_start": SHIELD_RECALL["cancel_window_start"] / FPS},
     }
     with open(path, "w", encoding="utf-8") as stream:
         json.dump(timings, stream, indent=2)
@@ -500,6 +588,19 @@ def export_fbx(path, mesh, rig):
         mesh_smooth_type="FACE")
 
 
+def export_shield_mesh(path, material):
+    """The shield alone, for the thrown shield: the skinned shield's geometry with its pivot at the shield's
+    center, exported with the figure's axis settings, so its axes match the skeletal mesh's."""
+    shield = add_box("SM_WoodenShield", SHIELD_SIZE, (0.0, 0.0, 0.0), material)
+    bpy.ops.object.select_all(action="DESELECT")
+    shield.select_set(True)
+    bpy.context.view_layer.objects.active = shield
+    bpy.ops.export_scene.fbx(
+        filepath=path, use_selection=True, object_types={"MESH"},
+        apply_scale_options="FBX_SCALE_NONE", bake_anim=False, mesh_smooth_type="FACE")
+    bpy.data.objects.remove(shield)
+
+
 # --- Preview -------------------------------------------------------------------------------------
 def setup_preview_scene(scene):
     scene.render.engine = "BLENDER_EEVEE_NEXT" if "BLENDER_EEVEE_NEXT" in {e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items} else "BLENDER_EEVEE"
@@ -515,7 +616,7 @@ def setup_preview_scene(scene):
     ground = bpy.context.active_object
     ground_material = bpy.data.materials.new("M_PreviewGround")
     ground_material.use_nodes = True
-    ground_bsdf = ground_material.node_tree.nodes["Principled BSDF"]
+    ground_bsdf = principled_bsdf(ground_material)
     ground_bsdf.inputs["Base Color"].default_value = (0.18, 0.35, 0.12, 1.0)
     ground_bsdf.inputs["Roughness"].default_value = 1.0
     ground_bsdf.inputs["Specular IOR Level"].default_value = 0.0
@@ -589,6 +690,8 @@ def render_previews(scene, rig, preview_dir):
         *[(name, key_frames(spec), ["high"]) for name, spec in LIGHT_ATTACKS.items()],
         ("Charge", evenly(CHARGE["enter_length"] + 2 * CHARGE["loop_length"]), ["high"]),
         ("SpinAttack", key_frames(SPIN_ATTACK), ["high"]),
+        ("ShieldThrow", key_frames(SHIELD_THROW), ["high"]),
+        ("ShieldRecall", key_frames(SHIELD_RECALL), ["high"]),
         ("Whirlwind", evenly(WHIRLWIND["length"]), ["high"]),
     ]
     for action_name, frames, view_names in sheets:
@@ -616,12 +719,15 @@ def main():
     build_charge(rig)
     build_keyed_action(rig, "SpinAttack", SPIN_ATTACK)
     build_whirlwind(rig)
+    build_keyed_action(rig, "ShieldThrow", SHIELD_THROW)
+    build_keyed_action(rig, "ShieldRecall", SHIELD_RECALL)
     rig.animation_data.action = bpy.data.actions["Idle"]
     scene.frame_start, scene.frame_end = 0, IDLE["length"]
 
     bpy.context.preferences.filepaths.save_version = 0  # no WoodenFigure.blend1 backup when overwriting
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(output_dir, "WoodenFigure.blend"))
     export_fbx(os.path.join(output_dir, "WoodenFigure.fbx"), mesh, rig)
+    export_shield_mesh(os.path.join(output_dir, "WoodenShield.fbx"), material)
     write_timings(os.path.join(output_dir, "WoodenFigure_timings.json"))
     if preview_dir:
         os.makedirs(preview_dir, exist_ok=True)
