@@ -76,7 +76,7 @@ private:
 	// Drops the hierarchy analysis and everything shown from it. A changed
 	// Voxel Resolution makes the analysis out of date.
 	void ClearTreeHierarchyAnalysis();
-	void HandleDataBakeLeafMaterialChanged(int32 LeafMaterialIndex);
+	void HandleDataBakeLeafMaterialChanged();
 	void RefreshDataBakeBranchOptions();
 	void RefreshDataBakeBranchSelection();
 

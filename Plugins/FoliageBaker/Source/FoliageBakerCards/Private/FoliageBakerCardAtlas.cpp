@@ -56,11 +56,6 @@ namespace UE::FoliageBaker::Cards::Atlas
 		TArray<PlaneCover::FPlaneProxyTileCrop>& TileCrops,
 		const TArray<int32>& PlaneGroupIndices)
 	{
-		if (TileCrops.Num() != PlaneGroupIndices.Num())
-		{
-			return 0;
-		}
-
 		TMap<int32, PlaneCover::FPlaneProxyTileCrop> SharedCrops;
 		TSet<int32> GroupsWithoutCrop;
 		for (int32 PlaneIndex = 0; PlaneIndex < TileCrops.Num(); ++PlaneIndex)
@@ -96,15 +91,9 @@ namespace UE::FoliageBaker::Cards::Atlas
 				TileCrops[PlaneIndex] = PlaneCover::FPlaneProxyTileCrop();
 				continue;
 			}
-			if (!SharedCrops.Contains(GroupIndex))
-			{
-				TileCrops[PlaneIndex] = PlaneCover::FPlaneProxyTileCrop();
-				continue;
-			}
 			const PlaneCover::FPlaneProxyTileCrop& SharedCrop =
 				SharedCrops.FindChecked(GroupIndex);
-			const bool bValidCrop = SharedCrop.bEnabled
-				&& SharedCrop.MaxUFraction > SharedCrop.MinUFraction
+			const bool bValidCrop = SharedCrop.MaxUFraction > SharedCrop.MinUFraction
 				&& SharedCrop.MaxVFraction > SharedCrop.MinVFraction
 				&& (SharedCrop.MinUFraction > CropEpsilon
 					|| SharedCrop.MaxUFraction < 1.0 - CropEpsilon
@@ -137,11 +126,6 @@ namespace UE::FoliageBaker::Cards::Atlas
 			InOutGeometry.Stats.AtlasWidth = InOutStats.Width;
 			InOutGeometry.Stats.AtlasHeight = InOutStats.Height;
 		};
-		if (OldWidth <= 0 || OldHeight <= 0 || InOutGeometry.PlaneInfos.IsEmpty())
-		{
-			SynchronizeGeometryStats();
-			return true;
-		}
 
 		int32 UsedMinX = OldWidth;
 		int32 UsedMinY = OldHeight;
@@ -155,31 +139,27 @@ namespace UE::FoliageBaker::Cards::Atlas
 			&UsedMinX,
 			&UsedMinY](
 			const FIntPoint& PixelMin,
-			const FIntPoint& TileSize,
-			const int32 Padding)
+			const FIntPoint& TileSize)
 		{
 			if (TileSize.X <= 0 || TileSize.Y <= 0)
 			{
 				return;
 			}
-			const int32 SafePadding = FMath::Max(0, Padding);
-			UsedMinX = FMath::Min(UsedMinX, FMath::Max(0, PixelMin.X - SafePadding));
-			UsedMinY = FMath::Min(UsedMinY, FMath::Max(0, PixelMin.Y - SafePadding));
-			UsedMaxX = FMath::Max(UsedMaxX, FMath::Min(OldWidth, PixelMin.X + TileSize.X + SafePadding));
-			UsedMaxY = FMath::Max(UsedMaxY, FMath::Min(OldHeight, PixelMin.Y + TileSize.Y + SafePadding));
+			UsedMinX = FMath::Min(UsedMinX, FMath::Max(0, PixelMin.X));
+			UsedMinY = FMath::Min(UsedMinY, FMath::Max(0, PixelMin.Y));
+			UsedMaxX = FMath::Max(UsedMaxX, FMath::Min(OldWidth, PixelMin.X + TileSize.X));
+			UsedMaxY = FMath::Max(UsedMaxY, FMath::Min(OldHeight, PixelMin.Y + TileSize.Y));
 		};
 		for (const PlaneCover::FPlaneProxyPlaneInfo& PlaneInfo : InOutGeometry.PlaneInfos)
 		{
 			AccumulateTileBounds(
 				PlaneInfo.AtlasPixelMin,
-				PlaneInfo.AtlasTileSize,
-				PlaneInfo.AtlasTilePaddingPixels);
+				PlaneInfo.AtlasTileSize);
 			if (PlaneInfo.bHasBackFaceAtlas)
 			{
 				AccumulateTileBounds(
 					PlaneInfo.BackAtlasPixelMin,
-					PlaneInfo.BackAtlasTileSize,
-					PlaneInfo.AtlasTilePaddingPixels);
+					PlaneInfo.BackAtlasTileSize);
 			}
 		}
 		if (UsedMaxX <= UsedMinX || UsedMaxY <= UsedMinY)
@@ -189,21 +169,13 @@ namespace UE::FoliageBaker::Cards::Atlas
 		}
 
 		constexpr int32 TextureBlockSize = 4;
-		const int32 CopyMinX = FMath::Clamp(
-			(UsedMinX / TextureBlockSize) * TextureBlockSize,
-			0,
-			OldWidth - 1);
-		const int32 CopyMinY = FMath::Clamp(
-			(UsedMinY / TextureBlockSize) * TextureBlockSize,
-			0,
-			OldHeight - 1);
-		const int32 CopyMaxX = FMath::Clamp(
+		const int32 CopyMinX = (UsedMinX / TextureBlockSize) * TextureBlockSize;
+		const int32 CopyMinY = (UsedMinY / TextureBlockSize) * TextureBlockSize;
+		const int32 CopyMaxX = FMath::Min(
 			((UsedMaxX + TextureBlockSize - 1) / TextureBlockSize) * TextureBlockSize,
-			CopyMinX + 1,
 			OldWidth);
-		const int32 CopyMaxY = FMath::Clamp(
+		const int32 CopyMaxY = FMath::Min(
 			((UsedMaxY + TextureBlockSize - 1) / TextureBlockSize) * TextureBlockSize,
-			CopyMinY + 1,
 			OldHeight);
 		const int32 CopyWidth = CopyMaxX - CopyMinX;
 		const int32 CopyHeight = CopyMaxY - CopyMinY;
@@ -221,10 +193,8 @@ namespace UE::FoliageBaker::Cards::Atlas
 				OldHeight,
 				static_cast<int32>(FMath::RoundUpToPowerOfTwo(
 					static_cast<uint32>(FMath::Max(TextureBlockSize, CopyHeight)))));
-			const int32 RemainingBlocksX =
-				FMath::Max(0, NewWidth - CopyWidth) / TextureBlockSize;
-			const int32 RemainingBlocksY =
-				FMath::Max(0, NewHeight - CopyHeight) / TextureBlockSize;
+			const int32 RemainingBlocksX = (NewWidth - CopyWidth) / TextureBlockSize;
+			const int32 RemainingBlocksY = (NewHeight - CopyHeight) / TextureBlockSize;
 			ContentOffsetX = (RemainingBlocksX / 2) * TextureBlockSize;
 			ContentOffsetY = (RemainingBlocksY / 2) * TextureBlockSize;
 		}
@@ -299,11 +269,6 @@ namespace UE::FoliageBaker::Cards::Atlas
 
 		FStaticMeshAttributes MeshAttributes(InOutGeometry.MeshDescription);
 		TVertexInstanceAttributesRef<FVector2f> VertexInstanceUVs = MeshAttributes.GetVertexInstanceUVs();
-		if (VertexInstanceUVs.GetNumChannels() < 2)
-		{
-			OutError = TEXT("Generated card mesh does not contain UV0 and UV1 for atlas cropping.");
-			return false;
-		}
 		auto RemapAtlasUV = [
 			ContentOffsetX,
 			ContentOffsetY,
@@ -359,22 +324,20 @@ namespace UE::FoliageBaker::Cards::Atlas
 		InOutStats.Width = NewWidth;
 		InOutStats.Height = NewHeight;
 
-		int64 PackedPaddedTilePixels = 0;
+		int64 PackedTilePixels = 0;
 		for (const PlaneCover::FPlaneProxyPlaneInfo& PlaneInfo : InOutGeometry.PlaneInfos)
 		{
-			const int32 Padding = FMath::Max(0, PlaneInfo.AtlasTilePaddingPixels);
-			PackedPaddedTilePixels += static_cast<int64>(PlaneInfo.AtlasTileSize.X + Padding * 2)
-				* static_cast<int64>(PlaneInfo.AtlasTileSize.Y + Padding * 2);
+			PackedTilePixels += static_cast<int64>(PlaneInfo.AtlasTileSize.X)
+				* static_cast<int64>(PlaneInfo.AtlasTileSize.Y);
 			if (PlaneInfo.bHasBackFaceAtlas)
 			{
-				PackedPaddedTilePixels += static_cast<int64>(PlaneInfo.BackAtlasTileSize.X + Padding * 2)
-					* static_cast<int64>(PlaneInfo.BackAtlasTileSize.Y + Padding * 2);
+				PackedTilePixels += static_cast<int64>(PlaneInfo.BackAtlasTileSize.X)
+					* static_cast<int64>(PlaneInfo.BackAtlasTileSize.Y);
 			}
 		}
 		const int64 NewAtlasPixelCount = static_cast<int64>(NewWidth) * static_cast<int64>(NewHeight);
-		InOutStats.PackedTileUtilizationPercent = NewAtlasPixelCount > 0
-			? 100.0 * static_cast<double>(PackedPaddedTilePixels) / static_cast<double>(NewAtlasPixelCount)
-			: 0.0;
+		InOutStats.PackedTileUtilizationPercent =
+			100.0 * static_cast<double>(PackedTilePixels) / static_cast<double>(NewAtlasPixelCount);
 		SynchronizeGeometryStats();
 		return true;
 	}

@@ -15,12 +15,9 @@ void FFoliageBakerImpostorModule::ShutdownModule()
 
 void FFoliageBakerImpostorModule::EnsureToolSettings()
 {
-	if (!ToolSettings.IsValid())
-	{
-		FFoliageBakerFeatureTool::EnsureTransientSettings(
-			ToolSettings,
-			FName(TEXT("FoliageBakerImpostorSettings")));
-	}
+	FFoliageBakerFeatureTool::EnsureTransientSettings(
+		ToolSettings,
+		FName(TEXT("FoliageBakerImpostorSettings")));
 }
 
 FFoliageBakerProxyFeature FFoliageBakerImpostorModule::MakeFeature(

@@ -66,9 +66,7 @@ enum class EFoliageBakerLeafUVPoint : uint8
 DECLARE_DELEGATE_OneParam(
 	FFoliageBakerResolvedLeavesChanged,
 	const TArray<FFoliageBakerResolvedLeafCluster>&);
-DECLARE_DELEGATE_OneParam(
-	FFoliageBakerLeafMaterialChanged,
-	int32);
+DECLARE_DELEGATE(FFoliageBakerLeafMaterialChanged);
 
 class SFoliageBakerLeafUVPreview final
 	: public SCompoundWidget

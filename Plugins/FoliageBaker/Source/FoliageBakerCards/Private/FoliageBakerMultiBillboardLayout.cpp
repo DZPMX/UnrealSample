@@ -64,11 +64,6 @@ namespace UE::FoliageBaker::Cards::MultiBillboardLayout
 		const double PositionTolerance)
 	{
 		TArray<FComponent> Components;
-		if (Triangles.IsEmpty())
-		{
-			return Components;
-		}
-
 		TArray<int32> Parents;
 		TArray<uint8> Ranks;
 		Parents.SetNumUninitialized(Triangles.Num());
@@ -139,11 +134,6 @@ namespace UE::FoliageBaker::Cards::MultiBillboardLayout
 		const int32 RequestedClusterCount)
 	{
 		TArray<FCluster> Clusters;
-		if (Components.IsEmpty())
-		{
-			return Clusters;
-		}
-
 		const int32 ClusterCount = FMath::Clamp(RequestedClusterCount, 1, Components.Num());
 		TArray<FVector> Centers;
 		Centers.Reserve(ClusterCount);
@@ -263,11 +253,6 @@ namespace UE::FoliageBaker::Cards::MultiBillboardLayout
 		const int32 RequestedLayerCount)
 	{
 		TArray<FLayer> Layers;
-		if (Cluster.ComponentIndices.IsEmpty())
-		{
-			return Layers;
-		}
-
 		const int32 LayerCount = FMath::Clamp(
 			RequestedLayerCount,
 			1,

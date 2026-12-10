@@ -337,7 +337,6 @@ FFoliageBakerFeatureController::~FFoliageBakerFeatureController() = default;
 
 TSharedRef<SWidget> FFoliageBakerFeatureController::GetWidget() const
 {
-	check(Impl && Impl->Widget.IsValid());
 	return Impl->Widget.ToSharedRef();
 }
 
@@ -582,23 +581,23 @@ FFoliageBakerProxyBakeBatchResult FFoliageBakerFeatureTool::RunProxyBake(
 		Feature.DisplayName);
 	TArray<TSharedRef<FTokenizedMessage>> ResultMessages;
 
-	BatchResult.Blocker = GetBakeBlocker(Feature);
+	FText Blocker = GetBakeBlocker(Feature);
 	TStrongObjectPtr<UMaterialInstanceConstant> MaterialTemplate;
-	if (BatchResult.Blocker.IsEmpty())
+	if (Blocker.IsEmpty())
 	{
 		MaterialTemplate.Reset(Feature.GetMaterialTemplate().LoadSynchronous());
 		if (!MaterialTemplate)
 		{
-			BatchResult.Blocker = LOCTEXT(
+			Blocker = LOCTEXT(
 				"MaterialTemplateLoadFailed",
 				"The Parent Material Instance could not be loaded.");
 		}
 	}
-	if (!BatchResult.Blocker.IsEmpty())
+	if (!Blocker.IsEmpty())
 	{
 		ResultMessages.Add(FTokenizedMessage::Create(
 			EMessageSeverity::Error,
-			BatchResult.Blocker));
+			Blocker));
 		PublishResults(
 			ResultLogPage,
 			ResultMessages,
@@ -620,7 +619,6 @@ FFoliageBakerProxyBakeBatchResult FFoliageBakerFeatureTool::RunProxyBake(
 	if (Precheck.bCancelled)
 	{
 		// The user closed the pre-check dialog: nothing was changed or baked.
-		BatchResult.bCancelled = true;
 		return BatchResult;
 	}
 
@@ -690,7 +688,6 @@ FFoliageBakerProxyBakeBatchResult FFoliageBakerFeatureTool::RunProxyBake(
 			// The user closed an output dialog: nothing was baked or written.
 			// Fixes the asset pre-check already applied stay, so the log
 			// still lists them.
-			BatchResult.bCancelled = true;
 			BatchResult.MeshResults.Reset();
 			if (!FixMessages.IsEmpty())
 			{
@@ -734,7 +731,6 @@ FFoliageBakerProxyBakeBatchResult FFoliageBakerFeatureTool::RunProxyBake(
 		{
 			if (SlowTask.ShouldCancel())
 			{
-				BatchResult.bCancelled = true;
 				ResultMessages.Add(FTokenizedMessage::Create(
 					EMessageSeverity::Warning,
 					FText::Format(

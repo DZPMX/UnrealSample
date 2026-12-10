@@ -11,8 +11,6 @@ struct FFoliageBakerGpuTreeSkeletonResult
 	FVector GridOrigin = FVector::ZeroVector;
 	double CellSize = 0.0;
 	int32 OccupiedVoxelCount = 0;
-	TArray<int32> OccupiedVoxelIndices;
-	TArray<float> OccupiedVoxelRadii;
 	TArray<int32> SkeletonVoxelIndices;
 	TArray<float> SkeletonVoxelRadii;
 	FString Report;

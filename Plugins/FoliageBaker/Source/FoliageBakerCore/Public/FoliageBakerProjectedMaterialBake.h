@@ -11,8 +11,7 @@ namespace UE::FoliageBaker::ProjectedMaterialBake
 	{
 		FVector CaptureRayDirection = FVector::ZeroVector;
 		PlaneCover::EAtlasVConvention AtlasVConvention = PlaneCover::EAtlasVConvention::GeometryMinVToTextureMinV;
-		TOptional<int32> MaterialIndexFilter;
-		int32 NumSourceUVChannels = 0;
+		int32 MaterialIndexFilter = INDEX_NONE;
 		bool bBackSide = false;
 	};
 

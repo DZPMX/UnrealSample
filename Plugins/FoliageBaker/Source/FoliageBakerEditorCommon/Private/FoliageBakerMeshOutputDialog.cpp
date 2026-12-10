@@ -5,7 +5,6 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
-#include "StaticMeshResources.h"
 #include "Styling/CoreStyle.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/StrongObjectPtr.h"
@@ -48,11 +47,6 @@ namespace
 
 	bool DoesGeneratedAssetExist(const FString& ObjectPath)
 	{
-		if (ObjectPath.IsEmpty())
-		{
-			return false;
-		}
-
 		if (FindObject<UObject>(nullptr, *ObjectPath))
 		{
 			return true;
@@ -108,10 +102,7 @@ namespace
 					.AutoHeight()
 					[
 						SNew(STextBlock)
-							.Text(FText::FromString(
-								Asset.DisplayName.IsEmpty()
-									? ObjectPath
-									: Asset.DisplayName))
+							.Text(FText::FromString(Asset.DisplayName))
 							.Font(FCoreStyle::GetDefaultFontStyle(
 								TEXT("Bold"),
 								10))
@@ -330,11 +321,9 @@ namespace
 					.AutoHeight()
 					[
 						SNew(STextBlock)
-						.Text(SourceStaticMesh
-							? FText::Format(
-								LOCTEXT("MeshOutputHeadingForMesh", "Configure bake output for {0}"),
-								FText::FromString(SourceStaticMesh->GetName()))
-							: LOCTEXT("MeshOutputHeading", "Configure bake output"))
+						.Text(FText::Format(
+							LOCTEXT("MeshOutputHeadingForMesh", "Configure bake output for {0}"),
+							FText::FromString(SourceStaticMesh->GetName())))
 						.Font(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 14))
 					]
 					+ SVerticalBox::Slot()
@@ -477,7 +466,7 @@ namespace
 	private:
 		int32 GetLODCount() const
 		{
-			return SourceStaticMesh ? SourceStaticMesh->GetNumSourceModels() : 0;
+			return SourceStaticMesh->GetNumSourceModels();
 		}
 
 		int32 GetLastLODIndex() const
@@ -487,8 +476,7 @@ namespace
 
 		bool CanReplaceLOD(const int32 LODIndex) const
 		{
-			return SourceStaticMesh
-				&& SourceStaticMesh->IsSourceModelValid(LODIndex)
+			return SourceStaticMesh->IsSourceModelValid(LODIndex)
 				&& LODIndex > SourceLODIndex;
 		}
 
@@ -622,10 +610,6 @@ TOptional<FFoliageBakerMeshOutputSelection> FFoliageBakerMeshOutputDialog::Selec
 	{
 		return InOutBatchChoice.GetValue().ResolveForMesh(SourceStaticMesh);
 	}
-	if (!FSlateApplication::IsInitialized())
-	{
-		return TOptional<FFoliageBakerMeshOutputSelection>();
-	}
 
 	const TSharedRef<SWindow> Window = SNew(SWindow)
 		.Title(LOCTEXT("MeshOutputWindowTitle", "Foliage Baker - Mesh Output"))
@@ -663,29 +647,13 @@ FFoliageBakerExistingAssetDialog::OpenIfNeeded(
 	FString& OutError)
 {
 	OutError.Reset();
-	if (GeneratedAssets.IsEmpty())
-	{
-		OutError =
-			TEXT("No generated assets were included in the output plan.");
-		return TOptional<FFoliageBakerExistingAssetDecision>();
-	}
-
 	TArray<FFoliageBakerGeneratedAssetPath> ConflictingAssets;
 	TMap<FName, FString> PlannedAssetLabels;
 	ConflictingAssets.Reserve(GeneratedAssets.Num());
 	for (const FFoliageBakerGeneratedAssetPath& Asset : GeneratedAssets)
 	{
 		const FString ObjectPath = Asset.BuildObjectPath();
-		if (ObjectPath.IsEmpty())
-		{
-			OutError =
-				TEXT("The generated asset plan contains an empty object path.");
-			return TOptional<FFoliageBakerExistingAssetDecision>();
-		}
-
-		const FString DisplayLabel = Asset.DisplayName.IsEmpty()
-			? ObjectPath
-			: Asset.DisplayName;
+		const FString& DisplayLabel = Asset.DisplayName;
 		const FName ObjectPathName(*ObjectPath);
 		if (PlannedAssetLabels.Contains(ObjectPathName))
 		{
@@ -716,11 +684,6 @@ FFoliageBakerExistingAssetDialog::OpenIfNeeded(
 	TOptional<EFoliageBakerExistingAssetPolicy> Policy = InOutBatchPolicy;
 	if (!Policy.IsSet())
 	{
-		if (!FSlateApplication::IsInitialized())
-		{
-			return TOptional<FFoliageBakerExistingAssetDecision>();
-		}
-
 		const TSharedRef<SWindow> Window = SNew(SWindow)
 			.Title(LOCTEXT("ExistingAssetsWindowTitle", "Foliage Baker - Existing Assets"))
 			.SizingRule(ESizingRule::Autosized)

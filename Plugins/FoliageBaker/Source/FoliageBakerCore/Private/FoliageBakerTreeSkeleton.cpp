@@ -225,34 +225,24 @@ namespace
 		const TArray<FFoliageBakerTreeSkeletonEdge>& Edges,
 		TArray<double>& Scores)
 	{
-		if (Scores.IsValidIndex(NodeID) && Scores[NodeID] >= 0.0)
+		if (Scores[NodeID] >= 0.0)
 		{
 			return Scores[NodeID];
 		}
 		double Score = 0.0;
-		if (OutgoingEdges.IsValidIndex(NodeID))
+		for (const int32 EdgeIndex : OutgoingEdges[NodeID])
 		{
-			for (const int32 EdgeIndex : OutgoingEdges[NodeID])
-			{
-				if (!Edges.IsValidIndex(EdgeIndex))
-				{
-					continue;
-				}
-				const FFoliageBakerTreeSkeletonEdge& Edge = Edges[EdgeIndex];
-				const double CandidateScore = PolylineLength(Edge.Polyline)
-					* FMath::Square(FMath::Max(Edge.Radius, 1.0))
-					+ MeasureDominantPathScore(
-						Edge.EndNodeID,
-						OutgoingEdges,
-						Edges,
-						Scores);
-				Score = FMath::Max(Score, CandidateScore);
-			}
+			const FFoliageBakerTreeSkeletonEdge& Edge = Edges[EdgeIndex];
+			const double CandidateScore = PolylineLength(Edge.Polyline)
+				* FMath::Square(FMath::Max(Edge.Radius, 1.0))
+				+ MeasureDominantPathScore(
+					Edge.EndNodeID,
+					OutgoingEdges,
+					Edges,
+					Scores);
+			Score = FMath::Max(Score, CandidateScore);
 		}
-		if (Scores.IsValidIndex(NodeID))
-		{
-			Scores[NodeID] = Score;
-		}
+		Scores[NodeID] = Score;
 		return Score;
 	}
 
@@ -264,19 +254,10 @@ namespace
 		const TArray<FFoliageBakerTreeSkeletonNode>& Nodes,
 		const TArray<FFoliageBakerTreeSkeletonEdge>& Edges)
 	{
-		double MaximumProjection = Nodes.IsValidIndex(NodeID)
-			? FVector::DotProduct(Nodes[NodeID].Position - Pivot, TrunkAxis)
-			: 0.0;
-		if (!OutgoingEdges.IsValidIndex(NodeID))
-		{
-			return MaximumProjection;
-		}
+		double MaximumProjection =
+			FVector::DotProduct(Nodes[NodeID].Position - Pivot, TrunkAxis);
 		for (const int32 EdgeIndex : OutgoingEdges[NodeID])
 		{
-			if (!Edges.IsValidIndex(EdgeIndex))
-			{
-				continue;
-			}
 			MaximumProjection = FMath::Max(
 				MaximumProjection,
 				MeasureSubtreeMaximumProjection(
@@ -296,16 +277,8 @@ namespace
 		const TArray<FFoliageBakerTreeSkeletonEdge>& Edges)
 	{
 		double MaximumLength = 0.0;
-		if (!OutgoingEdges.IsValidIndex(NodeID))
-		{
-			return MaximumLength;
-		}
 		for (const int32 EdgeIndex : OutgoingEdges[NodeID])
 		{
-			if (!Edges.IsValidIndex(EdgeIndex))
-			{
-				continue;
-			}
 			const FFoliageBakerTreeSkeletonEdge& Edge = Edges[EdgeIndex];
 			MaximumLength = FMath::Max(
 				MaximumLength,
@@ -323,7 +296,7 @@ namespace
 		const TArray<TArray<int32>>& OutgoingEdges,
 		TArray<FFoliageBakerTreeSkeletonEdge>& Edges)
 	{
-		if (!Edges.IsValidIndex(EdgeIndex) || Edges[EdgeIndex].bTrunk)
+		if (Edges[EdgeIndex].bTrunk)
 		{
 			return;
 		}
@@ -331,10 +304,6 @@ namespace
 		Edge.bTrunk = true;
 		Edge.BranchID = INDEX_NONE;
 		Edge.ParentBranchID = INDEX_NONE;
-		if (!OutgoingEdges.IsValidIndex(Edge.EndNodeID))
-		{
-			return;
-		}
 		for (const int32 ChildEdgeIndex : OutgoingEdges[Edge.EndNodeID])
 		{
 			MarkRootSubtreeAsTrunk(ChildEdgeIndex, OutgoingEdges, Edges);
@@ -348,26 +317,16 @@ namespace
 		const TArray<TArray<int32>>& OutgoingEdges,
 		TArray<FFoliageBakerTreeSkeletonEdge>& Edges)
 	{
-		if (!Edges.IsValidIndex(EdgeIndex)
-			|| Edges[EdgeIndex].bTrunk)
+		if (Edges[EdgeIndex].bTrunk)
 		{
 			return;
 		}
 		FFoliageBakerTreeSkeletonEdge& Edge = Edges[EdgeIndex];
 		Edge.BranchID = BranchID;
 		Edge.ParentBranchID = ParentBranchID;
-		if (!OutgoingEdges.IsValidIndex(Edge.EndNodeID))
-		{
-			return;
-		}
 		const TArray<int32>& ChildEdges = OutgoingEdges[Edge.EndNodeID];
 		for (const int32 ChildEdgeIndex : ChildEdges)
 		{
-			if (!Edges.IsValidIndex(ChildEdgeIndex)
-				|| Edges[ChildEdgeIndex].bTrunk)
-			{
-				continue;
-			}
 			AssignBranchSubtree(
 				ChildEdgeIndex,
 				BranchID,
@@ -391,25 +350,19 @@ namespace
 			FFoliageBakerTreeSkeletonEdge& Edge = Edges[EdgeIndex];
 			Edge.BranchID = PrimaryBranchID;
 			Edge.ParentBranchID = INDEX_NONE;
-			if (!OutgoingEdges.IsValidIndex(Edge.EndNodeID))
-			{
-				break;
-			}
 			const TArray<int32>& ChildEdges = OutgoingEdges[Edge.EndNodeID];
 			int32 ContinuationEdgeIndex = INDEX_NONE;
 			double BestScore = -1.0;
 			for (const int32 ChildEdgeIndex : ChildEdges)
 			{
-				if (!Edges.IsValidIndex(ChildEdgeIndex) || Edges[ChildEdgeIndex].bTrunk)
+				if (Edges[ChildEdgeIndex].bTrunk)
 				{
 					continue;
 				}
 				const FFoliageBakerTreeSkeletonEdge& ChildEdge = Edges[ChildEdgeIndex];
 				const double Score = PolylineLength(ChildEdge.Polyline)
 					* FMath::Square(FMath::Max(ChildEdge.Radius, 1.0))
-					+ (SubtreeScores.IsValidIndex(ChildEdge.EndNodeID)
-						? SubtreeScores[ChildEdge.EndNodeID]
-						: 0.0);
+					+ SubtreeScores[ChildEdge.EndNodeID];
 				if (Score > BestScore)
 				{
 					BestScore = Score;
@@ -418,8 +371,7 @@ namespace
 			}
 			for (const int32 ChildEdgeIndex : ChildEdges)
 			{
-				if (!Edges.IsValidIndex(ChildEdgeIndex)
-					|| Edges[ChildEdgeIndex].bTrunk
+				if (Edges[ChildEdgeIndex].bTrunk
 					|| ChildEdgeIndex == ContinuationEdgeIndex)
 				{
 					continue;
@@ -436,20 +388,6 @@ namespace
 		}
 	}
 
-	double MeasureSourceRadius(
-		const FVector& Position,
-		const TMeshAABBTree3<FDynamicMesh3>& SourceSpatial,
-		const double CellSize)
-	{
-		double DistanceSquared = TNumericLimits<double>::Max();
-		const int32 TriangleID = SourceSpatial.FindNearestTriangle(
-			FVector3d(Position),
-			DistanceSquared);
-		return TriangleID == INDEX_NONE || !FMath::IsFinite(DistanceSquared)
-			? CellSize
-			: FMath::Max(CellSize, FMath::Sqrt(FMath::Max(0.0, DistanceSquared)));
-	}
-
 	int32 ApplyTreeSemantics(
 		const FVector& Pivot,
 		FFoliageBakerTreeSkeletonResult& Result,
@@ -459,11 +397,7 @@ namespace
 		OutgoingEdges.SetNum(Result.Nodes.Num());
 		for (int32 EdgeIndex = 0; EdgeIndex < Result.Edges.Num(); ++EdgeIndex)
 		{
-			const FFoliageBakerTreeSkeletonEdge& Edge = Result.Edges[EdgeIndex];
-			if (OutgoingEdges.IsValidIndex(Edge.StartNodeID))
-			{
-				OutgoingEdges[Edge.StartNodeID].Add(EdgeIndex);
-			}
+			OutgoingEdges[Result.Edges[EdgeIndex].StartNodeID].Add(EdgeIndex);
 		}
 		TArray<double> SubtreeScores;
 		SubtreeScores.Init(-1.0, Result.Nodes.Num());
@@ -473,8 +407,7 @@ namespace
 			Result.Edges,
 			SubtreeScores);
 		int32 TrunkNodeID = Result.RootNodeID;
-		while (OutgoingEdges.IsValidIndex(TrunkNodeID)
-			&& !OutgoingEdges[TrunkNodeID].IsEmpty())
+		while (!OutgoingEdges[TrunkNodeID].IsEmpty())
 		{
 			int32 BestEdgeIndex = INDEX_NONE;
 			double BestScore = -1.0;
@@ -483,9 +416,7 @@ namespace
 				const FFoliageBakerTreeSkeletonEdge& Edge = Result.Edges[EdgeIndex];
 				const double Score = PolylineLength(Edge.Polyline)
 					* FMath::Square(FMath::Max(Edge.Radius, 1.0))
-					+ (SubtreeScores.IsValidIndex(Edge.EndNodeID)
-						? SubtreeScores[Edge.EndNodeID]
-						: 0.0);
+					+ SubtreeScores[Edge.EndNodeID];
 				if (Score > BestScore)
 				{
 					BestScore = Score;
@@ -502,29 +433,24 @@ namespace
 			TrunkNodeID = Result.Edges[BestEdgeIndex].EndNodeID;
 		}
 
-		const FVector TrunkAxis = Result.Nodes.IsValidIndex(TrunkNodeID)
-			? (Result.Nodes[TrunkNodeID].Position - Pivot).GetSafeNormal()
-			: FVector::UpVector;
+		const FVector TrunkAxis =
+			(Result.Nodes[TrunkNodeID].Position - Pivot).GetSafeNormal();
 		TArray<int32> TrunkNodeIDs;
 		TArray<double> TrunkNodeDistances;
 		int32 CurrentTrunkNodeID = Result.RootNodeID;
 		double TrunkLength = 0.0;
 		double FirstTrunkEdgeRadius = 0.0;
-		while (Result.Nodes.IsValidIndex(CurrentTrunkNodeID))
+		for (;;)
 		{
 			TrunkNodeIDs.Add(CurrentTrunkNodeID);
 			TrunkNodeDistances.Add(TrunkLength);
 			int32 NextTrunkEdgeIndex = INDEX_NONE;
-			if (OutgoingEdges.IsValidIndex(CurrentTrunkNodeID))
+			for (const int32 EdgeIndex : OutgoingEdges[CurrentTrunkNodeID])
 			{
-				for (const int32 EdgeIndex : OutgoingEdges[CurrentTrunkNodeID])
+				if (Result.Edges[EdgeIndex].bTrunk)
 				{
-					if (Result.Edges.IsValidIndex(EdgeIndex)
-						&& Result.Edges[EdgeIndex].bTrunk)
-					{
-						NextTrunkEdgeIndex = EdgeIndex;
-						break;
-					}
+					NextTrunkEdgeIndex = EdgeIndex;
+					break;
 				}
 			}
 			if (!Result.Edges.IsValidIndex(NextTrunkEdgeIndex))
@@ -539,9 +465,7 @@ namespace
 				Result.Edges[NextTrunkEdgeIndex].Polyline);
 			CurrentTrunkNodeID = Result.Edges[NextTrunkEdgeIndex].EndNodeID;
 		}
-		const double RootNodeRadius = Result.Nodes.IsValidIndex(Result.RootNodeID)
-			? Result.Nodes[Result.RootNodeID].Radius
-			: 0.0;
+		const double RootNodeRadius = Result.Nodes[Result.RootNodeID].Radius;
 		const double BaseTrunkDiameter = FMath::Max(
 			RootNodeRadius,
 			FirstTrunkEdgeRadius) * 2.0;
@@ -553,20 +477,14 @@ namespace
 			TrunkNodeIndex < TrunkNodeIDs.Num();
 			++TrunkNodeIndex)
 		{
-			if (!TrunkNodeDistances.IsValidIndex(TrunkNodeIndex)
-				|| TrunkNodeDistances[TrunkNodeIndex] > RootBandLength)
+			if (TrunkNodeDistances[TrunkNodeIndex] > RootBandLength)
 			{
 				continue;
 			}
 			const int32 CandidateNodeID = TrunkNodeIDs[TrunkNodeIndex];
-			if (!OutgoingEdges.IsValidIndex(CandidateNodeID))
-			{
-				continue;
-			}
 			for (const int32 EdgeIndex : OutgoingEdges[CandidateNodeID])
 			{
-				if (!Result.Edges.IsValidIndex(EdgeIndex)
-					|| Result.Edges[EdgeIndex].bTrunk)
+				if (Result.Edges[EdgeIndex].bTrunk)
 				{
 					continue;
 				}
@@ -586,12 +504,10 @@ namespace
 						CandidateEdge.EndNodeID,
 						OutgoingEdges,
 						Result.Edges);
-				const double InitialRise = CandidateEdge.Polyline.Num() >= 2
-					? FVector::DotProduct(
-						CandidateEdge.Polyline.Last()
-							- CandidateEdge.Polyline[0],
-						TrunkAxis)
-					: 0.0;
+				const double InitialRise = FVector::DotProduct(
+					CandidateEdge.Polyline.Last()
+						- CandidateEdge.Polyline[0],
+					TrunkAxis);
 				const double MaximumInitialRise = FMath::Max(
 					PersistenceLength * SkeletonRootMaximumRisePersistenceFraction,
 					CandidateEdge.Radius * 2.0);
@@ -609,8 +525,7 @@ namespace
 		int32 NextBranchID = 0;
 		for (const FFoliageBakerTreeSkeletonEdge& TrunkEdge : Result.Edges)
 		{
-			if (!TrunkEdge.bTrunk
-				|| !OutgoingEdges.IsValidIndex(TrunkEdge.EndNodeID))
+			if (!TrunkEdge.bTrunk)
 			{
 				continue;
 			}
@@ -641,33 +556,30 @@ namespace
 				}
 			}
 		}
-		if (OutgoingEdges.IsValidIndex(Result.RootNodeID))
+		for (const int32 EdgeIndex : OutgoingEdges[Result.RootNodeID])
 		{
-			for (const int32 EdgeIndex : OutgoingEdges[Result.RootNodeID])
+			if (Result.Edges[EdgeIndex].bTrunk
+				|| Result.Edges[EdgeIndex].BranchID != INDEX_NONE)
 			{
-				if (Result.Edges[EdgeIndex].bTrunk
-					|| Result.Edges[EdgeIndex].BranchID != INDEX_NONE)
-				{
-					continue;
-				}
-				if (bGenerateSubbranches)
-				{
-					AssignPrimaryBranch(
-						EdgeIndex,
-						OutgoingEdges,
-						SubtreeScores,
-						Result.Edges,
-						NextBranchID);
-				}
-				else
-				{
-					AssignBranchSubtree(
-						EdgeIndex,
-						NextBranchID++,
-						INDEX_NONE,
-						OutgoingEdges,
-						Result.Edges);
-				}
+				continue;
+			}
+			if (bGenerateSubbranches)
+			{
+				AssignPrimaryBranch(
+					EdgeIndex,
+					OutgoingEdges,
+					SubtreeScores,
+					Result.Edges,
+					NextBranchID);
+			}
+			else
+			{
+				AssignBranchSubtree(
+					EdgeIndex,
+					NextBranchID++,
+					INDEX_NONE,
+					OutgoingEdges,
+					Result.Edges);
 			}
 		}
 
@@ -677,13 +589,8 @@ namespace
 	bool BuildSparseGpuSkeletonGraph(
 		const FFoliageBakerGpuTreeSkeletonResult& GpuResult,
 		const FVector& Pivot,
-		const TMeshAABBTree3<FDynamicMesh3>& SourceSpatial,
 		FFoliageBakerTreeSkeletonResult& Result)
 	{
-		if (!GpuResult.bSucceeded || GpuResult.SkeletonVoxelIndices.IsEmpty())
-		{
-			return false;
-		}
 		TArray<int32> VoxelIndices = GpuResult.SkeletonVoxelIndices;
 		const TArray<float>& VoxelRadii = GpuResult.SkeletonVoxelRadii;
 		TMap<int32, double> RadiusByVoxelIndex;
@@ -692,12 +599,9 @@ namespace
 			SparseIndex < VoxelIndices.Num();
 			++SparseIndex)
 		{
-			if (VoxelRadii.IsValidIndex(SparseIndex))
-			{
-				RadiusByVoxelIndex.Add(
-					VoxelIndices[SparseIndex],
-					static_cast<double>(VoxelRadii[SparseIndex]));
-			}
+			RadiusByVoxelIndex.Add(
+				VoxelIndices[SparseIndex],
+				static_cast<double>(VoxelRadii[SparseIndex]));
 		}
 		VoxelIndices.Sort();
 		const FVector3i Dimensions(
@@ -746,19 +650,9 @@ namespace
 			SparseIndex < VoxelIndices.Num();
 			++SparseIndex)
 		{
-			const int32 VoxelIndex = VoxelIndices[SparseIndex];
-			RadiusBySparseIndex[SparseIndex] = RadiusByVoxelIndex.Contains(VoxelIndex)
-				? FMath::Max(
-					GpuResult.CellSize,
-					RadiusByVoxelIndex.FindRef(VoxelIndex))
-				: MeasureSourceRadius(
-					GridPosition(
-						VoxelIndex,
-						Dimensions,
-						GridOrigin,
-						GpuResult.CellSize),
-					SourceSpatial,
-					GpuResult.CellSize);
+			RadiusBySparseIndex[SparseIndex] = FMath::Max(
+				GpuResult.CellSize,
+				RadiusByVoxelIndex.FindRef(VoxelIndices[SparseIndex]));
 		}
 		TArray<double> Distances;
 		Distances.Init(TNumericLimits<double>::Max(), VoxelIndices.Num());
@@ -939,16 +833,11 @@ namespace
 			TArray<double> ExtractedRadii;
 			double ExtractedLength = 0.0;
 			int32 CurrentSparseIndex = TipSparseIndex;
-			while (CurrentSparseIndex != INDEX_NONE
-				&& !Active[CurrentSparseIndex])
+			while (!Active[CurrentSparseIndex])
 			{
 				ExtractedPath.Add(CurrentSparseIndex);
 				ExtractedRadii.Add(RadiusBySparseIndex[CurrentSparseIndex]);
 				const int32 ParentSparseIndex = Predecessors[CurrentSparseIndex];
-				if (!VoxelIndices.IsValidIndex(ParentSparseIndex))
-				{
-					break;
-				}
 				ExtractedLength += FVector::Distance(
 					GridPosition(
 						VoxelIndices[CurrentSparseIndex],
@@ -962,15 +851,8 @@ namespace
 						GpuResult.CellSize));
 				CurrentSparseIndex = ParentSparseIndex;
 			}
-			if (Active.IsValidIndex(CurrentSparseIndex))
-			{
-				ExtractedPath.Add(CurrentSparseIndex);
-			}
+			ExtractedPath.Add(CurrentSparseIndex);
 			MarkPathCoverage(ExtractedPath);
-			if (ExtractedRadii.IsEmpty())
-			{
-				continue;
-			}
 			ExtractedRadii.Sort();
 			const double MedianRadius = ExtractedRadii[
 				ExtractedRadii.Num() / 2];
@@ -1019,18 +901,13 @@ namespace
 				TArray<double> TerminalRadii;
 				double TerminalLength = 0.0;
 				int32 CurrentSparseIndex = TipSparseIndex;
-				while (CurrentSparseIndex != INDEX_NONE
-					&& CurrentSparseIndex != RootSparseIndex)
+				for (;;)
 				{
 					TerminalPath.Add(CurrentSparseIndex);
 					TerminalRadii.Add(
 						RadiusBySparseIndex[CurrentSparseIndex]);
 					const int32 ParentSparseIndex =
 						Predecessors[CurrentSparseIndex];
-					if (!VoxelIndices.IsValidIndex(ParentSparseIndex))
-					{
-						break;
-					}
 					TerminalLength += FVector::Distance(
 						GridPosition(
 							VoxelIndices[CurrentSparseIndex],
@@ -1048,10 +925,6 @@ namespace
 						break;
 					}
 					CurrentSparseIndex = ParentSparseIndex;
-				}
-				if (TerminalRadii.IsEmpty())
-				{
-					continue;
 				}
 
 				TerminalRadii.Sort();
@@ -1106,11 +979,6 @@ namespace
 					GridOrigin,
 					GpuResult.CellSize);
 			Node.Radius = RadiusBySparseIndex[SparseIndex];
-			Node.Kind = SparseIndex == RootSparseIndex
-				? EFoliageBakerTreeSkeletonNodeKind::Root
-				: Children[SparseIndex].Num() > 1
-					? EFoliageBakerTreeSkeletonNodeKind::Fork
-					: EFoliageBakerTreeSkeletonNodeKind::Tip;
 			NodeIDBySparseIndex[SparseIndex] = Node.NodeID;
 		}
 		Result.RootNodeID = NodeIDBySparseIndex[RootSparseIndex];
@@ -1129,24 +997,17 @@ namespace
 				TArray<int32> EdgeSparseIndices;
 				EdgeSparseIndices.Add(StartSparseIndex);
 				int32 CurrentSparseIndex = FirstChildSparseIndex;
-				while (CurrentSparseIndex != INDEX_NONE)
+				for (;;)
 				{
 					EdgeSparseIndices.Add(CurrentSparseIndex);
 					if (NodeIDBySparseIndex[CurrentSparseIndex] != INDEX_NONE)
 					{
 						break;
 					}
-					CurrentSparseIndex = Children[CurrentSparseIndex].Num() == 1
-						? Children[CurrentSparseIndex][0]
-						: INDEX_NONE;
-				}
-				if (CurrentSparseIndex == INDEX_NONE
-					|| NodeIDBySparseIndex[CurrentSparseIndex] == INDEX_NONE)
-				{
-					continue;
+					// A voxel without a node has exactly one child.
+					CurrentSparseIndex = Children[CurrentSparseIndex][0];
 				}
 				FFoliageBakerTreeSkeletonEdge& Edge = Result.Edges.AddDefaulted_GetRef();
-				Edge.EdgeID = Result.Edges.Num() - 1;
 				Edge.StartNodeID = StartNodeID;
 				Edge.EndNodeID = NodeIDBySparseIndex[CurrentSparseIndex];
 				TArray<double> Radii;
@@ -1164,16 +1025,10 @@ namespace
 				}
 				SmoothAndSimplifyPolyline(Edge.Polyline, GpuResult.CellSize);
 				Radii.Sort();
-				Edge.Radius = Radii.IsEmpty()
-					? GpuResult.CellSize
-					: Radii[Radii.Num() / 2];
-				Result.Nodes[Edge.EndNodeID].ParentNodeID = StartNodeID;
+				Edge.Radius = Radii[Radii.Num() / 2];
 			}
 		}
 
-		Result.OccupiedVoxelCount = GpuResult.OccupiedVoxelCount;
-		Result.OccupiedComponentCount = 1;
-		Result.ConnectedComponentCount = 1;
 		Result.RootedSkeletonVoxelCount = ReachableVoxelCount;
 		Result.UnrootedSkeletonVoxelCount =
 			VoxelIndices.Num() - ReachableVoxelCount;
@@ -1189,12 +1044,6 @@ FFoliageBakerTreeSkeletonResult FFoliageBakerTreeSkeleton::Build(
 	const bool bGenerateSubbranches)
 {
 	FFoliageBakerTreeSkeletonResult Result;
-	if (Triangles.IsEmpty())
-	{
-		Result.Report = TEXT("No wood triangles were supplied to the skeleton builder.");
-		return Result;
-	}
-
 	FDynamicMesh3 SourceMesh;
 	for (const FFoliageBakerTreeSkeletonTriangle& Triangle : Triangles)
 	{
@@ -1222,7 +1071,6 @@ FFoliageBakerTreeSkeletonResult FFoliageBakerTreeSkeleton::Build(
 		Result.Report = TEXT("Wood bounds cannot define a finite voxel size.");
 		return Result;
 	}
-	Result.CellSize = CellSize;
 
 	TMeshAABBTree3<FDynamicMesh3> SourceSpatial(&SourceMesh);
 	TFastWindingTree<FDynamicMesh3> SourceWinding(&SourceSpatial);
@@ -1264,7 +1112,6 @@ FFoliageBakerTreeSkeletonResult FFoliageBakerTreeSkeleton::Build(
 		&& BuildSparseGpuSkeletonGraph(
 			GpuSkeleton,
 			Pivot,
-			SourceSpatial,
 			Result))
 	{
 		for (const FFoliageBakerTreeSkeletonTriangle& Triangle : Triangles)
@@ -1309,7 +1156,7 @@ FFoliageBakerTreeSkeletonResult FFoliageBakerTreeSkeleton::Build(
 			Pivot,
 			Result,
 			bGenerateSubbranches);
-		Result.bSucceeded = !Result.Nodes.IsEmpty() && !Result.Edges.IsEmpty();
+		Result.bSucceeded = true;
 		Result.Report = FString::Printf(
 			TEXT("%s %d node(s), %d edge(s), %d branch group(s), %d skeleton voxel(s) not connected to the root, %d uncovered wood triangle(s), %.2f maximum wood coverage ratio."),
 			*GpuSkeleton.Report,

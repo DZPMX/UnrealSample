@@ -96,17 +96,13 @@ namespace
 		const UFoliageBakerCardsSettings& Request)
 	{
 		UE::FoliageBaker::PlaneCover::FPlaneProxySettings Settings;
-		const int32 ClampedTextureResolution = FMath::Clamp(
-			Request.TextureAtlasResolution,
-			UE::FoliageBaker::TextureResolution::MinimumSupportedAtlasResolution,
-			UE::FoliageBaker::TextureResolution::MaximumSupportedAtlasResolution);
 		Settings.TextureResolutionMode = Request.TextureResolutionMode;
 		Settings.TargetTexelsPerMeter = Request.TargetTexelsPerMeter;
 		Settings.MinimumTextureAtlasResolution = Request.MinimumTextureAtlasResolution;
 		Settings.TextureAtlasResolution = Request.bTrimUnusedAtlasSpace
-			? ClampedTextureResolution
+			? Request.TextureAtlasResolution
 			: static_cast<int32>(
-				1u << FMath::FloorLog2(static_cast<uint32>(ClampedTextureResolution)));
+				1u << FMath::FloorLog2(static_cast<uint32>(Request.TextureAtlasResolution)));
 		Settings.DoubleSidedBakeMode = Request.Mode == EFoliageBakerCardMode::CrossCards
 			? UE::FoliageBaker::PlaneCover::EDoubleSidedBakeMode::AllPlanes
 			: UE::FoliageBaker::PlaneCover::EDoubleSidedBakeMode::Off;
@@ -118,8 +114,7 @@ namespace
 			SourceTriangles,
 			SourceBounds);
 		Settings.ErrorTolerance = FMath::Max(0.01, static_cast<double>(SourceBounds.SphereRadius) * 1.0e-6);
-		Settings.bEnableAlphaAwareTileCrop = true;
-		Settings.AlphaAwareTileCropGuardPixels = FMath::Clamp(Request.AlphaCropGuardPixels, 2, 16);
+		Settings.AlphaAwareTileCropGuardPixels = Request.AlphaCropGuardPixels;
 		return Settings;
 	}
 
@@ -222,38 +217,19 @@ namespace
 		TStrongObjectPtr<UMaterialInstanceConstant> Material;
 	};
 
-	bool ResolveMultiBillboardPlaneGroups(
+	void ResolveMultiBillboardPlaneGroups(
 		const FProxyPlaneCoverBuildData& CoverData,
 		const FProxyMeshBuildData& MeshData,
-		TArray<int32>& OutPlaneGroupIndices,
-		FString& OutError)
+		TArray<int32>& OutPlaneGroupIndices)
 	{
 		OutPlaneGroupIndices.Reset();
 		OutPlaneGroupIndices.Reserve(MeshData.PlaneInfos.Num());
 		for (const UE::FoliageBaker::PlaneCover::FPlaneProxyPlaneInfo& PlaneInfo :
 			MeshData.PlaneInfos)
 		{
-			if (!CoverData.MultiBillboardPlaneClusterIndices.IsValidIndex(
-				PlaneInfo.SourcePlaneIndex))
-			{
-				OutError = FString::Printf(
-					TEXT("MultiBillboard plane %d has no valid cluster mapping."),
-					PlaneInfo.SourcePlaneIndex);
-				return false;
-			}
-			const int32 ClusterIndex =
-				CoverData.MultiBillboardPlaneClusterIndices[PlaneInfo.SourcePlaneIndex];
-			if (!CoverData.MultiBillboardClusterCenters.IsValidIndex(ClusterIndex))
-			{
-				OutError = FString::Printf(
-					TEXT("MultiBillboard plane %d references invalid cluster %d."),
-					PlaneInfo.SourcePlaneIndex,
-					ClusterIndex);
-				return false;
-			}
-			OutPlaneGroupIndices.Add(ClusterIndex);
+			OutPlaneGroupIndices.Add(
+				CoverData.MultiBillboardPlaneClusterIndices[PlaneInfo.SourcePlaneIndex]);
 		}
-		return true;
 	}
 
 	struct FProxyAssetBuildResult
@@ -344,11 +320,6 @@ namespace
 					EditorSettings.LeafMaterialKeywords);
 			OutData.TrunkLeafClassification.MatchedMaterialCount =
 				LeafMaterialMatches.MatchedMaterialCount;
-			if (!LeafMaterialMatches.bEnabled)
-			{
-				OutError = TEXT("MultiBillboard requires at least one Leaf Material Keyword.");
-				return false;
-			}
 			if (LeafMaterialMatches.MatchedMaterialCount == 0)
 			{
 				OutError = TEXT("No source material instance or parent material name matched the configured Leaf Material Keywords.");
@@ -423,18 +394,12 @@ namespace
 		OutData.Settings = BuildSettingsForMesh(
 			OutData.FixedFrameWPOTriangles,
 			EditorSettings);
-		OutData.ProxyResult.SourceTriangleCount = OutData.Triangles.Num();
-		OutData.ProxyResult.CoveredTriangleCount = OutData.Triangles.Num();
 		TArray<int32> AllTriangleIndices;
 		AllTriangleIndices.Reserve(OutData.Triangles.Num());
-		double SourceArea = 0.0;
 		for (int32 TriangleIndex = 0; TriangleIndex < OutData.Triangles.Num(); ++TriangleIndex)
 		{
 			AllTriangleIndices.Add(TriangleIndex);
-			SourceArea += OutData.Triangles[TriangleIndex].Area;
 		}
-		OutData.ProxyResult.SourceArea = SourceArea;
-		OutData.ProxyResult.CoveredArea = SourceArea;
 
 		// Capture Axis is a setting of Single Plane - One View only. Two Views
 		// and MultiBillboard always capture from local +X, whatever value the
@@ -459,17 +424,8 @@ namespace
 				MultiBillboardLayout::ClusterLeafComponents(
 					Components,
 					EditorSettings.MultiBillboardClusterCount);
-			if (Clusters.IsEmpty())
-			{
-				OutError = TEXT("MultiBillboard could not build any connected leaf clusters.");
-				return false;
-			}
 
-			FVector AxisU = FVector::CrossProduct(FVector::UpVector, PrimaryCaptureNormal).GetSafeNormal();
-			if (AxisU.IsNearlyZero())
-			{
-				AxisU = FVector::RightVector;
-			}
+			const FVector AxisU = FVector::CrossProduct(FVector::UpVector, PrimaryCaptureNormal).GetSafeNormal();
 			for (const MultiBillboardLayout::FCluster& Cluster : Clusters)
 			{
 				const TArray<MultiBillboardLayout::FLayer> Layers =
@@ -478,10 +434,6 @@ namespace
 						Cluster,
 						PrimaryCaptureNormal,
 						EditorSettings.MultiBillboardsPerCluster);
-				if (Layers.IsEmpty())
-				{
-					continue;
-				}
 				const int32 GeneratedClusterIndex =
 					OutData.MultiBillboardClusterCenters.Add(Cluster.Center);
 				for (const MultiBillboardLayout::FLayer& Layer : Layers)
@@ -490,8 +442,6 @@ namespace
 						OutData.ProxyResult.Planes.AddDefaulted_GetRef();
 					Plane.Normal = PrimaryCaptureNormal;
 					Plane.Rho = Layer.Rho;
-					Plane.Score = Layer.Area;
-					Plane.CoveredArea = Layer.Area;
 					Plane.TriangleIndices = Layer.TriangleIndices;
 					Plane.bIsTrunkCard = false;
 					Plane.bUseFixedPlaneFrame = true;
@@ -504,17 +454,12 @@ namespace
 				OutData.MultiBillboardClusterCenters.Num();
 			OutData.TrunkLeafClassification.GeneratedBillboardCount =
 				OutData.ProxyResult.Planes.Num();
-			if (OutData.ProxyResult.Planes.IsEmpty())
-			{
-				OutError = TEXT("MultiBillboard could not generate any non-empty depth layers.");
-				return false;
-			}
 			return true;
 		}
 
 		const int32 PlaneCount = EditorSettings.Mode == EFoliageBakerCardMode::Billboard
 			? (UsesSinglePlaneTwoViewsBillboard(EditorSettings) ? 2 : 1)
-			: FMath::Clamp(EditorSettings.CrossCardPlaneCount, 2, 5);
+			: EditorSettings.CrossCardPlaneCount;
 		for (int32 PlaneIndex = 0; PlaneIndex < PlaneCount; ++PlaneIndex)
 		{
 			// Cross planes bake both sides, so their unique physical directions span 180 degrees.
@@ -528,17 +473,11 @@ namespace
 					FMath::Cos(CrossCaptureAngle),
 					FMath::Sin(CrossCaptureAngle),
 					0.0);
-			FVector AxisU = FVector::CrossProduct(FVector::UpVector, Normal).GetSafeNormal();
-			if (AxisU.IsNearlyZero())
-			{
-				AxisU = FVector::RightVector;
-			}
+			const FVector AxisU = FVector::CrossProduct(FVector::UpVector, Normal).GetSafeNormal();
 
 			UE::FoliageBaker::PlaneCover::FPlaneProxyInput& Plane = OutData.ProxyResult.Planes.AddDefaulted_GetRef();
 			Plane.Normal = Normal;
 			Plane.Rho = 0.0;
-			Plane.Score = SourceArea;
-			Plane.CoveredArea = SourceArea;
 			Plane.TriangleIndices = AllTriangleIndices;
 			Plane.bIsTrunkCard = true;
 			Plane.bUseFixedPlaneFrame = true;
@@ -647,14 +586,10 @@ namespace
 		MeshData.MultiBillboardPlaneGroupIndices.Reset();
 		if (UsesMultiBillboard(EditorSettings))
 		{
-			if (!ResolveMultiBillboardPlaneGroups(
-					CoverData,
-					MeshData,
-					MeshData.MultiBillboardPlaneGroupIndices,
-					OutError))
-			{
-				return false;
-			}
+			ResolveMultiBillboardPlaneGroups(
+				CoverData,
+				MeshData,
+				MeshData.MultiBillboardPlaneGroupIndices);
 			if (!UE::FoliageBaker::PlaneCover::ApplyGroupedPlaneProxyBoundsAndRebuildMeshDescription(
 					MeshData.PlaneInfos,
 					MeshData.MultiBillboardPlaneGroupIndices,
@@ -689,11 +624,6 @@ namespace
 		FString& OutError)
 	{
 		OutData.OutputSelection = BuildAtlasOutputSelection(EditorSettings);
-		if (!OutData.OutputSelection.HasAnyOutput() && !EditorSettings.bBakePRTShadowTex)
-		{
-			OutError = TEXT("No atlas outputs selected. Enable BaseColor/AlphaMask, Normal/Mask/Depth, or PRTShadowTex.");
-			return false;
-		}
 		const auto MakeAtlasInputs = [&StaticMesh, &CoverData, &MeshData]()
 		{
 			return ProjectedAtlasBake::FInputs(
@@ -710,95 +640,92 @@ namespace
 		int32 AlphaAwareCroppedPlaneCount = 0;
 		const int32 EffectiveAlphaCropGuardPixels =
 			CoverData.Settings.AlphaAwareTileCropGuardPixels;
-		if (CoverData.Settings.bEnableAlphaAwareTileCrop && !MeshData.PlaneInfos.IsEmpty())
+		constexpr uint8 AlphaCropThreshold = 1;
+		FAtlasOutputSelection CropOutputSelection;
+		CropOutputSelection.bColorAtlas = true;
+		CropOutputSelection.bNormalAtlas = false;
+
+		TArray<UE::FoliageBaker::PlaneCover::FPlaneProxyTileCrop> TileCrops;
+		if (CoverData.Settings.TextureResolutionMode
+			== EFoliageBakerTextureResolutionMode::AutoWorldTexelSize)
 		{
-			constexpr uint8 AlphaCropThreshold = 1;
-			FAtlasOutputSelection CropOutputSelection;
-			CropOutputSelection.bColorAtlas = true;
-			CropOutputSelection.bNormalAtlas = false;
-
-			TArray<UE::FoliageBaker::PlaneCover::FPlaneProxyTileCrop> TileCrops;
-			if (CoverData.Settings.TextureResolutionMode
-				== EFoliageBakerTextureResolutionMode::AutoWorldTexelSize)
-			{
-				const ProjectedAtlasBake::FInputs CropInputs = MakeAtlasInputs();
-				const UE::FoliageBaker::ProjectedAtlasBake::FPolicy CropPolicy =
-					BuildCardAtlasPolicy(
-						CropOutputSelection,
-						StoresNormalsInCaptureFrame(EditorSettings));
-				UE::FoliageBaker::ProjectedAtlasBake::FTargetDensityAlphaCropStats
-					TargetDensityCropStats;
-				if (!UE::FoliageBaker::ProjectedAtlasBake::BuildTargetDensityAlphaAwareTileCrops(
-						CropInputs,
-						CropPolicy,
-						EffectiveAlphaCropGuardPixels,
-						AlphaCropThreshold,
-						TileCrops,
-						TargetDensityCropStats,
-						OutError))
-				{
-					return false;
-				}
-				AlphaAwareCroppedPlaneCount =
-					TargetDensityCropStats.CroppedPlaneCount;
-				if (TargetDensityCropStats.ResolutionLimitedPrepassPlaneCount > 0)
-				{
-					UE_LOG(
-						LogFoliageBakerCards,
-						Warning,
-						TEXT("%s target-density alpha crop prepass limited %d plane(s) to %d pixels."),
-						*StaticMesh.GetName(),
-						TargetDensityCropStats.ResolutionLimitedPrepassPlaneCount,
-						UE::FoliageBaker::TextureResolution::
-							MaximumSupportedAtlasResolution);
-				}
-			}
-			else
-			{
-				ProjectedAtlasBake::FResult CropResult;
-				if (!ProjectedAtlasBake::Bake(
-						MakeAtlasInputs(),
-						BuildCardAtlasPolicy(CropOutputSelection, StoresNormalsInCaptureFrame(EditorSettings)),
-						CropResult,
-						OutError))
-				{
-					return false;
-				}
-				AlphaAwareCroppedPlaneCount =
-					UE::FoliageBaker::Atlas::BuildAlphaAwareTileCrops(
-						CropResult.ColorAtlasPixels,
-						CropResult.Stats.Width,
-						CropResult.Stats.Height,
-						MeshData.PlaneInfos,
-						EffectiveAlphaCropGuardPixels,
-						AlphaCropThreshold,
-						TileCrops);
-			}
-			if (UsesSinglePlaneTwoViewsBillboard(EditorSettings))
-			{
-				AlphaAwareCroppedPlaneCount =
-					CardAtlas::MergeTwoViewTileCrops(TileCrops);
-			}
-			else if (UsesMultiBillboard(EditorSettings))
-			{
-				AlphaAwareCroppedPlaneCount = CardAtlas::MergeGroupedTileCrops(
+			const ProjectedAtlasBake::FInputs CropInputs = MakeAtlasInputs();
+			const UE::FoliageBaker::ProjectedAtlasBake::FPolicy CropPolicy =
+				BuildCardAtlasPolicy(
+					CropOutputSelection,
+					StoresNormalsInCaptureFrame(EditorSettings));
+			UE::FoliageBaker::ProjectedAtlasBake::FTargetDensityAlphaCropStats
+				TargetDensityCropStats;
+			if (!UE::FoliageBaker::ProjectedAtlasBake::BuildTargetDensityAlphaAwareTileCrops(
+					CropInputs,
+					CropPolicy,
+					EffectiveAlphaCropGuardPixels,
+					AlphaCropThreshold,
 					TileCrops,
-					MeshData.MultiBillboardPlaneGroupIndices);
-			}
-
-			if (AlphaAwareCroppedPlaneCount > 0)
+					TargetDensityCropStats,
+					OutError))
 			{
-				if (!UE::FoliageBaker::PlaneCover::ApplyPlaneProxyTileCropsAndRebuildMeshDescription(
+				return false;
+			}
+			AlphaAwareCroppedPlaneCount =
+				TargetDensityCropStats.CroppedPlaneCount;
+			if (TargetDensityCropStats.ResolutionLimitedPrepassPlaneCount > 0)
+			{
+				UE_LOG(
+					LogFoliageBakerCards,
+					Warning,
+					TEXT("%s target-density alpha crop prepass limited %d plane(s) to %d pixels."),
+					*StaticMesh.GetName(),
+					TargetDensityCropStats.ResolutionLimitedPrepassPlaneCount,
+					UE::FoliageBaker::TextureResolution::
+						MaximumSupportedAtlasResolution);
+			}
+		}
+		else
+		{
+			ProjectedAtlasBake::FResult CropResult;
+			if (!ProjectedAtlasBake::Bake(
+					MakeAtlasInputs(),
+					BuildCardAtlasPolicy(CropOutputSelection, StoresNormalsInCaptureFrame(EditorSettings)),
+					CropResult,
+					OutError))
+			{
+				return false;
+			}
+			AlphaAwareCroppedPlaneCount =
+				UE::FoliageBaker::Atlas::BuildAlphaAwareTileCrops(
+					CropResult.ColorAtlasPixels,
+					CropResult.Stats.Width,
+					CropResult.Stats.Height,
 					MeshData.PlaneInfos,
-					TileCrops,
-					CoverData.Settings,
-					MeshData.MeshDescription,
-					MeshData.Stats,
-					OutError,
-					UsesSinglePlaneTwoViewsBillboard(EditorSettings)))
-				{
-					return false;
-				}
+					EffectiveAlphaCropGuardPixels,
+					AlphaCropThreshold,
+					TileCrops);
+		}
+		if (UsesSinglePlaneTwoViewsBillboard(EditorSettings))
+		{
+			AlphaAwareCroppedPlaneCount =
+				CardAtlas::MergeTwoViewTileCrops(TileCrops);
+		}
+		else if (UsesMultiBillboard(EditorSettings))
+		{
+			AlphaAwareCroppedPlaneCount = CardAtlas::MergeGroupedTileCrops(
+				TileCrops,
+				MeshData.MultiBillboardPlaneGroupIndices);
+		}
+
+		if (AlphaAwareCroppedPlaneCount > 0)
+		{
+			if (!UE::FoliageBaker::PlaneCover::ApplyPlaneProxyTileCropsAndRebuildMeshDescription(
+				MeshData.PlaneInfos,
+				TileCrops,
+				CoverData.Settings,
+				MeshData.MeshDescription,
+				MeshData.Stats,
+				OutError,
+				UsesSinglePlaneTwoViewsBillboard(EditorSettings)))
+			{
+				return false;
 			}
 		}
 
@@ -828,9 +755,7 @@ namespace
 		OutData.PRTShadowPixels = MoveTemp(AtlasResult.PRTShadowPixels);
 		OutData.AtlasStats = MoveTemp(AtlasResult.Stats);
 		OutData.AtlasStats.AlphaAwareCroppedPlanes = AlphaAwareCroppedPlaneCount;
-		OutData.AtlasStats.AlphaAwareTileCropGuardPixels = CoverData.Settings.bEnableAlphaAwareTileCrop
-			? EffectiveAlphaCropGuardPixels
-			: 0;
+		OutData.AtlasStats.AlphaAwareTileCropGuardPixels = EffectiveAlphaCropGuardPixels;
 		if (!CardAtlas::CropToUsedSpace(
 				MeshData,
 				OutData.AtlasPixels,
@@ -880,17 +805,14 @@ namespace
 		FString& OutError)
 	{
 		OutRecipe = FProxyMaterialRecipe();
-		if (AtlasData.OutputSelection.bMaterialScalarAverages)
+		if (!UE::FoliageBaker::MaterialResolver::ResolveTrunkLeafMaterialScalarParameters(
+				AtlasData.AtlasStats.MaterialAverages,
+				UE::FoliageBaker::ProxyAssets::GetTrunkLeafParameterNames(
+					EditorSettings),
+				OutRecipe.ScalarParameterValues,
+				OutError))
 		{
-			if (!UE::FoliageBaker::MaterialResolver::ResolveTrunkLeafMaterialScalarParameters(
-					AtlasData.AtlasStats.MaterialAverages,
-					UE::FoliageBaker::ProxyAssets::GetTrunkLeafParameterNames(
-						EditorSettings),
-					OutRecipe.ScalarParameterValues,
-					OutError))
-			{
-				return false;
-			}
+			return false;
 		}
 
 		// Match the local-space depth half extent used by the tile projection.
@@ -1227,12 +1149,9 @@ namespace
 				TEXT("cross face mode"),
 				TEXT("separate one-sided front/back quads, generated material Two Sided=false"));
 		}
-		if (!AtlasData.AtlasStats.MaterialAlphaPolicyDetails.IsEmpty())
-		{
-			Report.AddLine(
-				TEXT("alpha policy:")
-					+ AtlasData.AtlasStats.MaterialAlphaPolicyDetails);
-		}
+		Report.AddLine(
+			TEXT("alpha policy:")
+				+ AtlasData.AtlasStats.MaterialAlphaPolicyDetails);
 		Report.Add(
 			TEXT("mesh output"),
 			MeshOutputDetails);
@@ -1547,12 +1466,6 @@ namespace
 			OutFailureReport = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Message);
 			return false;
 		};
-		if (!Request.bBakeBaseColorAlphaMask
-			&& !Request.bBakeNormalMaskDepth
-			&& !Request.bBakePRTShadowTex)
-		{
-			return Fail(TEXT("no texture output is enabled."));
-		}
 
 		TSet<FName> UsedTextureParameterNames;
 		auto ValidateTextureParameterName = [&Fail, &UsedTextureParameterNames](const bool bEnabled,
@@ -1633,11 +1546,6 @@ namespace
 				Settings.MinimumTextureAtlasResolution,
 				UE::FoliageBaker::TextureResolution::MinimumSupportedAtlasResolution,
 				UE::FoliageBaker::TextureResolution::MaximumSupportedAtlasResolution);
-		Settings.TextureAtlasResolution =
-			FMath::Clamp(
-				Settings.TextureAtlasResolution,
-				UE::FoliageBaker::TextureResolution::MinimumSupportedAtlasResolution,
-				UE::FoliageBaker::TextureResolution::MaximumSupportedAtlasResolution);
 		Settings.AlphaCropGuardPixels = FMath::Clamp(Settings.AlphaCropGuardPixels, 2, 16);
 		Settings.MipMaskCoverageThreshold =
 			FMath::Clamp(Settings.MipMaskCoverageThreshold, 0.01f, 1.0f);
@@ -1647,11 +1555,6 @@ namespace
 	{
 		FFoliageBakerCardBakeResult Result;
 		Result.bSucceeded = BuildResult.bSucceeded;
-		Result.ProxyMesh = BuildResult.ProxyMesh;
-		Result.SourceMeshLODIndex = BuildResult.SourceMeshLODIndex;
-		Result.ColorAlphaMaskTexture = BuildResult.AtlasTexture;
-		Result.NormalMaskDepthTexture = BuildResult.NormalAtlasTexture;
-		Result.MaterialInstance = BuildResult.Material;
 		Result.Report = BuildResult.Report;
 		AppendCardCreatedAssets(BuildResult, Result.CreatedAssets);
 		return Result;

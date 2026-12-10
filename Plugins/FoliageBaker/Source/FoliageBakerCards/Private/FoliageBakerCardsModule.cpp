@@ -90,32 +90,29 @@ void FFoliageBakerCardsModule::EnsureToolSettings(const EFoliageBakerCardMode Mo
 		: IsMultiBillboardMode(Mode)
 			? MultiBillboardSettings
 			: CrossCardsSettings;
-	if (!Settings.IsValid())
+	if (IsBillboardMode(Mode))
 	{
-		if (IsBillboardMode(Mode))
-		{
-			FFoliageBakerFeatureTool::EnsureTransientSettings<
-				UFoliageBakerCardsSettings,
-				UFoliageBakerBillboardSettings>(
-					Settings,
-					FName(TEXT("FoliageBakerBillboardSettings")));
-		}
-		else if (IsMultiBillboardMode(Mode))
-		{
-			FFoliageBakerFeatureTool::EnsureTransientSettings<
-				UFoliageBakerCardsSettings,
-				UFoliageBakerMultiBillboardSettings>(
-					Settings,
-					FName(TEXT("FoliageBakerMultiBillboardSettings")));
-		}
-		else
-		{
-			FFoliageBakerFeatureTool::EnsureTransientSettings<
-				UFoliageBakerCardsSettings,
-				UFoliageBakerCrossCardsSettings>(
-					Settings,
-					FName(TEXT("FoliageBakerCrossCardsSettings")));
-		}
+		FFoliageBakerFeatureTool::EnsureTransientSettings<
+			UFoliageBakerCardsSettings,
+			UFoliageBakerBillboardSettings>(
+				Settings,
+				FName(TEXT("FoliageBakerBillboardSettings")));
+	}
+	else if (IsMultiBillboardMode(Mode))
+	{
+		FFoliageBakerFeatureTool::EnsureTransientSettings<
+			UFoliageBakerCardsSettings,
+			UFoliageBakerMultiBillboardSettings>(
+				Settings,
+				FName(TEXT("FoliageBakerMultiBillboardSettings")));
+	}
+	else
+	{
+		FFoliageBakerFeatureTool::EnsureTransientSettings<
+			UFoliageBakerCardsSettings,
+			UFoliageBakerCrossCardsSettings>(
+				Settings,
+				FName(TEXT("FoliageBakerCrossCardsSettings")));
 	}
 	Settings->Mode = Mode;
 }
@@ -138,7 +135,6 @@ FFoliageBakerProxyFeature FFoliageBakerCardsModule::MakeFeature(
 	EnsureToolSettings(Mode);
 	const TStrongObjectPtr<UFoliageBakerCardsSettings> Settings =
 		GetToolSettings(Mode);
-	check(Settings);
 
 	FFoliageBakerProxyFeature Feature;
 	Feature.DisplayName = IsBillboardMode(Mode)

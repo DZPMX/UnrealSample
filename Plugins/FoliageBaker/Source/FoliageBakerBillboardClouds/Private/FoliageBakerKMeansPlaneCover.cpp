@@ -119,11 +119,6 @@ namespace UE::FoliageBaker::BillboardClouds
 		FVector WeightedTriangleNormal = FVector::ZeroVector;
 		for (const int32 TriangleIndex : TriangleIndices)
 		{
-			if (!Triangles.IsValidIndex(TriangleIndex))
-			{
-				continue;
-			}
-
 			const FSourceTriangle& Triangle = Triangles[TriangleIndex];
 			for (const FVector& Vertex : Triangle.Vertices)
 			{
@@ -131,11 +126,6 @@ namespace UE::FoliageBaker::BillboardClouds
 				++VertexCount;
 			}
 			WeightedTriangleNormal += Triangle.Area * Triangle.Normal;
-		}
-
-		if (VertexCount <= 0)
-		{
-			return false;
 		}
 
 		Centroid /= static_cast<double>(VertexCount);
@@ -149,11 +139,6 @@ namespace UE::FoliageBaker::BillboardClouds
 
 		for (const int32 TriangleIndex : TriangleIndices)
 		{
-			if (!Triangles.IsValidIndex(TriangleIndex))
-			{
-				continue;
-			}
-
 			const FSourceTriangle& Triangle = Triangles[TriangleIndex];
 			for (const FVector& Vertex : Triangle.Vertices)
 			{
@@ -195,11 +180,6 @@ namespace UE::FoliageBaker::BillboardClouds
 	void GenerateKMeansSphereDirections(const int32 DirectionCount, TArray<FVector>& OutDirections)
 	{
 		OutDirections.Reset(DirectionCount);
-		if (DirectionCount <= 0)
-		{
-			return;
-		}
-
 		const double GoldenAngle = UE_DOUBLE_PI * (3.0 - FMath::Sqrt(5.0));
 		for (int32 DirectionIndex = 0; DirectionIndex < DirectionCount; ++DirectionIndex)
 		{
@@ -208,11 +188,6 @@ namespace UE::FoliageBaker::BillboardClouds
 			const double Radius = FMath::Sqrt(FMath::Max(0.0, 1.0 - Z * Z));
 			const double Theta = GoldenAngle * static_cast<double>(DirectionIndex);
 			OutDirections.Add(FVector(Radius * FMath::Cos(Theta), Radius * FMath::Sin(Theta), Z).GetSafeNormal());
-		}
-
-		if (DirectionCount > 512)
-		{
-			return;
 		}
 
 		for (int32 RelaxationIteration = 0; RelaxationIteration < 12; ++RelaxationIteration)
@@ -246,7 +221,7 @@ namespace UE::FoliageBaker::BillboardClouds
 
 	void InitializeKMeansClusters(const TArray<FSourceTriangle>& Triangles, const FKMeansPlaneCoverSettings& Settings, TArray<FKMeansCluster>& OutClusters)
 	{
-		const int32 ClusterCount = FMath::Clamp(Settings.PlaneCount, 1, FMath::Max(1, Triangles.Num()));
+		const int32 ClusterCount = FMath::Min(Settings.PlaneCount, Triangles.Num());
 		OutClusters.Reset(ClusterCount);
 
 		FBox Bounds(ForceInit);
@@ -258,16 +233,15 @@ namespace UE::FoliageBaker::BillboardClouds
 			}
 		}
 
-		const FVector BoundsCenter = Bounds.IsValid ? Bounds.GetCenter() : FVector::ZeroVector;
-		const double BoundsRadius = Bounds.IsValid ? FMath::Max(Bounds.GetExtent().Length(), 1.0) : 1.0;
+		const FVector BoundsCenter = Bounds.GetCenter();
+		const double BoundsRadius = FMath::Max(Bounds.GetExtent().Length(), 1.0);
 
 		TArray<FVector> Directions;
 		GenerateKMeansSphereDirections(ClusterCount, Directions);
 		for (int32 ClusterIndex = 0; ClusterIndex < ClusterCount; ++ClusterIndex)
 		{
-			const FVector Normal = Directions.IsValidIndex(ClusterIndex) ? Directions[ClusterIndex] : FVector::UpVector;
 			FKMeansCluster& Cluster = OutClusters.AddDefaulted_GetRef();
-			Cluster.Normal = Normal.GetSafeNormal();
+			Cluster.Normal = Directions[ClusterIndex].GetSafeNormal();
 			Cluster.Rho = FVector::DotProduct(Cluster.Normal, BoundsCenter + Cluster.Normal * BoundsRadius);
 		}
 	}
@@ -280,10 +254,7 @@ namespace UE::FoliageBaker::BillboardClouds
 		{
 			for (const int32 TriangleIndex : Clusters[ClusterIndex].TriangleIndices)
 			{
-				if (PreviousClusterByTriangle.IsValidIndex(TriangleIndex))
-				{
-					PreviousClusterByTriangle[TriangleIndex] = ClusterIndex;
-				}
+				PreviousClusterByTriangle[TriangleIndex] = ClusterIndex;
 			}
 		}
 
@@ -337,10 +308,7 @@ namespace UE::FoliageBaker::BillboardClouds
 		double TotalDistance = 0.0;
 		for (const int32 TriangleIndex : Cluster.TriangleIndices)
 		{
-			if (Triangles.IsValidIndex(TriangleIndex))
-			{
-				TotalDistance += ComputeTriangleToPlaneDistance(Triangles[TriangleIndex], Cluster.Normal, Cluster.Rho);
-			}
+			TotalDistance += ComputeTriangleToPlaneDistance(Triangles[TriangleIndex], Cluster.Normal, Cluster.Rho);
 		}
 		return TotalDistance;
 	}
@@ -367,11 +335,6 @@ namespace UE::FoliageBaker::BillboardClouds
 		int32 ProjectedVertexCount = 0;
 		for (const int32 TriangleIndex : Cluster.TriangleIndices)
 		{
-			if (!Triangles.IsValidIndex(TriangleIndex))
-			{
-				continue;
-			}
-
 			const FSourceTriangle& Triangle = Triangles[TriangleIndex];
 			for (const FVector& Vertex : Triangle.Vertices)
 			{
@@ -380,22 +343,12 @@ namespace UE::FoliageBaker::BillboardClouds
 			}
 		}
 
-		if (ProjectedVertexCount <= 0)
-		{
-			return FVector::ZeroVector;
-		}
-
 		ProjectedVertexCentroid /= static_cast<double>(ProjectedVertexCount);
 
 		FVector BestTriangleCentroid = ProjectedVertexCentroid;
 		double BestDistanceSquared = TNumericLimits<double>::Max();
 		for (const int32 TriangleIndex : Cluster.TriangleIndices)
 		{
-			if (!Triangles.IsValidIndex(TriangleIndex))
-			{
-				continue;
-			}
-
 			const FSourceTriangle& Triangle = Triangles[TriangleIndex];
 			const FVector ProjectedTriangleCentroid =
 				(ProjectPointToPlane(Triangle.Vertices[0], SafeNormal, Cluster.Rho)
@@ -441,11 +394,6 @@ namespace UE::FoliageBaker::BillboardClouds
 			double BestDistance = TNumericLimits<double>::Max();
 			for (int32 ClusterIndex = 0; ClusterIndex < Clusters.Num(); ++ClusterIndex)
 			{
-				if (!Centroids.IsValidIndex(ClusterIndex))
-				{
-					continue;
-				}
-
 				const double Distance = ComputeTriangleToCoverageCentroidDistance(Triangles[TriangleIndex], Centroids[ClusterIndex]);
 				if (Distance < BestDistance)
 				{
@@ -461,7 +409,7 @@ namespace UE::FoliageBaker::BillboardClouds
 		}
 	}
 
-	void ApplyKMeansCoverageCentroidRelaxation(const TArray<FSourceTriangle>& Triangles, const FKMeansPlaneCoverSettings&, TArray<FKMeansCluster>& Clusters)
+	void ApplyKMeansCoverageCentroidRelaxation(const TArray<FSourceTriangle>& Triangles, TArray<FKMeansCluster>& Clusters)
 	{
 		if (Clusters.Num() <= 1)
 		{
@@ -478,11 +426,6 @@ namespace UE::FoliageBaker::BillboardClouds
 		double Radius = 0.0;
 		for (const int32 TriangleIndex : Cluster.TriangleIndices)
 		{
-			if (!Triangles.IsValidIndex(TriangleIndex))
-			{
-				continue;
-			}
-
 			const FSourceTriangle& Triangle = Triangles[TriangleIndex];
 			for (const FVector& Vertex : Triangle.Vertices)
 			{
@@ -542,11 +485,6 @@ namespace UE::FoliageBaker::BillboardClouds
 	{
 		for (const int32 TriangleIndex : TriangleIndices)
 		{
-			if (!Triangles.IsValidIndex(TriangleIndex) || Clusters.IsEmpty())
-			{
-				continue;
-			}
-
 			int32 BestClusterIndex = INDEX_NONE;
 			double BestDistance = TNumericLimits<double>::Max();
 			for (int32 ClusterIndex = 0; ClusterIndex < Clusters.Num(); ++ClusterIndex)
@@ -593,7 +531,7 @@ namespace UE::FoliageBaker::BillboardClouds
 		}
 
 		double PreviousRadiusVariance = ComputeClusterRadiusVariance(Triangles, Clusters);
-		const int32 MaxIterations = FMath::Clamp(Settings.MaxIterations, 1, 512);
+		const int32 MaxIterations = Settings.MaxIterations;
 
 		for (int32 Iteration = 0; Iteration < MaxIterations; ++Iteration)
 		{
@@ -607,11 +545,6 @@ namespace UE::FoliageBaker::BillboardClouds
 					SmallestTriangleCount = Clusters[ClusterIndex].TriangleIndices.Num();
 					SmallestClusterIndex = ClusterIndex;
 				}
-			}
-
-			if (!Clusters.IsValidIndex(SmallestClusterIndex))
-			{
-				break;
 			}
 
 			const TArray<int32> RedistributeTriangleIndices = Clusters[SmallestClusterIndex].TriangleIndices;
@@ -630,7 +563,7 @@ namespace UE::FoliageBaker::BillboardClouds
 				}
 			}
 
-			if (!Clusters.IsValidIndex(LargestClusterIndex) || Clusters[LargestClusterIndex].TriangleIndices.IsEmpty())
+			if (Clusters[LargestClusterIndex].TriangleIndices.IsEmpty())
 			{
 				break;
 			}
@@ -641,11 +574,6 @@ namespace UE::FoliageBaker::BillboardClouds
 			for (int32 TriangleArrayIndex = 0; TriangleArrayIndex < Clusters[LargestClusterIndex].TriangleIndices.Num(); ++TriangleArrayIndex)
 			{
 				const int32 TriangleIndex = Clusters[LargestClusterIndex].TriangleIndices[TriangleArrayIndex];
-				if (!Triangles.IsValidIndex(TriangleIndex))
-				{
-					continue;
-				}
-
 				const double Distance = FVector::Distance(ComputeTriangleCentroid(Triangles[TriangleIndex]), LargestCentroid);
 				if (Distance > FarthestDistance)
 				{
@@ -661,7 +589,7 @@ namespace UE::FoliageBaker::BillboardClouds
 
 			const int32 SeedTriangleIndex = Clusters[LargestClusterIndex].TriangleIndices[FarthestTriangleArrayIndex];
 			FKMeansCluster NewCluster;
-			if (!Triangles.IsValidIndex(SeedTriangleIndex) || !MakeClusterPlaneFromTriangle(Triangles[SeedTriangleIndex], NewCluster))
+			if (!MakeClusterPlaneFromTriangle(Triangles[SeedTriangleIndex], NewCluster))
 			{
 				break;
 			}
@@ -689,7 +617,7 @@ namespace UE::FoliageBaker::BillboardClouds
 		InitializeKMeansClusters(Triangles, Settings, Clusters);
 		AssignTrianglesToKMeansClusters(Triangles, Clusters);
 		FitKMeansClusters(Triangles, Clusters);
-		ApplyKMeansCoverageCentroidRelaxation(Triangles, Settings, Clusters);
+		ApplyKMeansCoverageCentroidRelaxation(Triangles, Clusters);
 		ApplyKMeansMinimumCoverageClusterReplacement(Triangles, Settings, Clusters);
 	}
 
@@ -703,12 +631,6 @@ namespace UE::FoliageBaker::BillboardClouds
 			Result.SourceArea += Triangle.Area;
 		}
 
-		if (Triangles.IsEmpty())
-		{
-			Result.TotalSeconds = FPlatformTime::Seconds() - TotalStartSeconds;
-			return Result;
-		}
-
 		const double InitializationStartSeconds = FPlatformTime::Seconds();
 		TArray<FKMeansCluster> Clusters;
 		InitializeKMeansClustersForSolve(Triangles, Settings, Clusters);
@@ -716,7 +638,7 @@ namespace UE::FoliageBaker::BillboardClouds
 
 		double PreviousTotalDistance = ComputeKMeansTotalDistance(Triangles, Clusters);
 		int32 IterationCount = 0;
-		const int32 MaxIterations = FMath::Clamp(Settings.MaxIterations, 1, 512);
+		const int32 MaxIterations = Settings.MaxIterations;
 
 		for (int32 Iteration = 0; Iteration < MaxIterations; ++Iteration)
 		{
@@ -768,10 +690,7 @@ namespace UE::FoliageBaker::BillboardClouds
 
 			for (const int32 TriangleIndex : Plane.TriangleIndices)
 			{
-				if (Triangles.IsValidIndex(TriangleIndex))
-				{
-					Plane.CoveredArea += Triangles[TriangleIndex].Area;
-				}
+				Plane.CoveredArea += Triangles[TriangleIndex].Area;
 			}
 
 			Result.CoveredTriangleCount += Plane.TriangleIndices.Num();
@@ -788,9 +707,8 @@ namespace UE::FoliageBaker::BillboardClouds
 		const FPlaneProxySettings& ProxySettings,
 		const FKMeansPlaneCoverResult& Result)
 	{
-		const double CoveredTrianglePercent = Result.SourceTriangleCount > 0
-			? 100.0 * static_cast<double>(Result.CoveredTriangleCount) / static_cast<double>(Result.SourceTriangleCount)
-			: 0.0;
+		const double CoveredTrianglePercent =
+			100.0 * static_cast<double>(Result.CoveredTriangleCount) / static_cast<double>(Result.SourceTriangleCount);
 		const double CoveredAreaPercent = Result.SourceArea > 0.0
 			? 100.0 * Result.CoveredArea / Result.SourceArea
 			: 0.0;

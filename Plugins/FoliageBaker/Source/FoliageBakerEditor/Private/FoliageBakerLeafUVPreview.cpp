@@ -929,46 +929,33 @@ void SFoliageBakerLeafUVPreview::SetSourceMesh(
 		SelectedMaterialIdentity.Reset();
 		HiddenIslandKeys.Reset();
 	}
-	if (TextureComboBox.IsValid())
-	{
-		TextureComboBox->ClearSelection();
-	}
+	TextureComboBox->ClearSelection();
 	TextureOptions.Reset();
 	PreviewTextureBrush.SetResourceObject(nullptr);
 	SelectedPreviewTexture.Reset();
-	if (TextureComboBox.IsValid())
-	{
-		TextureComboBox->RefreshOptions();
-	}
+	TextureComboBox->RefreshOptions();
 
 	RebuildMaterialSectionOptions();
 	TSharedPtr<FFoliageBakerLeafUVMaterialSectionOption> PreferredOption;
 	for (const TSharedPtr<FFoliageBakerLeafUVMaterialSectionOption>& Option :
 		MaterialSectionOptions)
 	{
-		if (Option.IsValid()
-			&& Option->MaterialIdentity == PreferredMaterialIdentity)
+		if (Option->MaterialIdentity == PreferredMaterialIdentity)
 		{
 			PreferredOption = Option;
 			break;
 		}
 	}
-	if (MaterialSectionList.IsValid())
+	MaterialSectionList->ClearSelection();
+	MaterialSectionList->RequestListRefresh();
+	if (PreferredOption.IsValid())
 	{
-		MaterialSectionList->ClearSelection();
-		MaterialSectionList->RequestListRefresh();
-		if (PreferredOption.IsValid())
-		{
-			MaterialSectionList->SetSelection(
-				PreferredOption,
-				ESelectInfo::Direct);
-		}
+		MaterialSectionList->SetSelection(
+			PreferredOption,
+			ESelectInfo::Direct);
 	}
-	if (IslandList.IsValid())
-	{
-		IslandList->ClearSelection();
-		IslandList->RequestListRefresh();
-	}
+	IslandList->ClearSelection();
+	IslandList->RequestListRefresh();
 	InvalidatePreview();
 	BroadcastSelectedResolvedLeaves();
 }
@@ -1020,14 +1007,10 @@ SFoliageBakerLeafUVPreview::GetResolvedLeafClusters() const
 bool SFoliageBakerLeafUVPreview::SelectMaterialSection(
 	const int32 MaterialIndex)
 {
-	if (!MaterialSectionList.IsValid())
-	{
-		return false;
-	}
 	for (const TSharedPtr<FFoliageBakerLeafUVMaterialSectionOption>& Option :
 		MaterialSectionOptions)
 	{
-		if (Option.IsValid() && Option->MaterialIndex == MaterialIndex)
+		if (Option->MaterialIndex == MaterialIndex)
 		{
 			MaterialSectionList->SetSelection(
 				Option,
@@ -1094,10 +1077,7 @@ void SFoliageBakerLeafUVPreview::RebuildMaterialSectionOptions()
 
 void SFoliageBakerLeafUVPreview::RebuildTextureOptions()
 {
-	if (TextureComboBox.IsValid())
-	{
-		TextureComboBox->ClearSelection();
-	}
+	TextureComboBox->ClearSelection();
 	TextureOptions.Reset();
 	PreviewTextureBrush.SetResourceObject(nullptr);
 	SelectedPreviewTexture.Reset();
@@ -1105,10 +1085,7 @@ void SFoliageBakerLeafUVPreview::RebuildTextureOptions()
 	if (!SourceStaticMesh.IsValid()
 		|| SelectedMaterialIndex == INDEX_NONE)
 	{
-		if (TextureComboBox.IsValid())
-		{
-			TextureComboBox->RefreshOptions();
-		}
+		TextureComboBox->RefreshOptions();
 		return;
 	}
 
@@ -1118,10 +1095,7 @@ void SFoliageBakerLeafUVPreview::RebuildTextureOptions()
 	if (!StaticMaterials.IsValidIndex(SelectedMaterialIndex)
 		|| !StaticMaterials[SelectedMaterialIndex].MaterialInterface)
 	{
-		if (TextureComboBox.IsValid())
-		{
-			TextureComboBox->RefreshOptions();
-		}
+		TextureComboBox->RefreshOptions();
 		return;
 	}
 
@@ -1187,13 +1161,10 @@ void SFoliageBakerLeafUVPreview::RebuildTextureOptions()
 			return First->TextureIdentity < Second->TextureIdentity;
 		});
 
-	if (TextureComboBox.IsValid())
+	TextureComboBox->RefreshOptions();
+	if (TextureOptions.Num() == 1)
 	{
-		TextureComboBox->RefreshOptions();
-		if (TextureOptions.Num() == 1)
-		{
-			TextureComboBox->SetSelectedItem(TextureOptions[0]);
-		}
+		TextureComboBox->SetSelectedItem(TextureOptions[0]);
 	}
 }
 
@@ -1206,11 +1177,8 @@ void SFoliageBakerLeafUVPreview::RebuildUVIslands()
 	UVViewPan = FVector2f::ZeroVector;
 	UVViewZoom = 1.0f;
 	UVViewBounds.Init();
-	if (IslandList.IsValid())
-	{
-		IslandList->ClearSelection();
-		IslandList->RequestListRefresh();
-	}
+	IslandList->ClearSelection();
+	IslandList->RequestListRefresh();
 	if (!SourceStaticMesh.IsValid()
 		|| SelectedMaterialIndex == INDEX_NONE)
 	{
@@ -1430,7 +1398,7 @@ void SFoliageBakerLeafUVPreview::HandleMaterialSectionSelectionChanged(
 	BroadcastSelectedResolvedLeaves();
 	if (SelectionType != ESelectInfo::Direct)
 	{
-		OnLeafMaterialChanged.ExecuteIfBound(SelectedMaterialIndex);
+		OnLeafMaterialChanged.ExecuteIfBound();
 	}
 }
 
@@ -1459,7 +1427,7 @@ void SFoliageBakerLeafUVPreview::HandleIslandSelectionChanged(
 	const ESelectInfo::Type SelectionType)
 {
 	(void)SelectionType;
-	if (bUpdatingIslandListSelection || !IslandList.IsValid())
+	if (bUpdatingIslandListSelection)
 	{
 		return;
 	}
@@ -1467,8 +1435,7 @@ void SFoliageBakerLeafUVPreview::HandleIslandSelectionChanged(
 	for (const TSharedPtr<int32>& SelectedItem :
 		IslandList->GetSelectedItems())
 	{
-		if (SelectedItem.IsValid()
-			&& UVIslands.IsValidIndex(*SelectedItem)
+		if (UVIslands.IsValidIndex(*SelectedItem)
 			&& !IsIslandHidden(*SelectedItem))
 		{
 			SelectedIslandIndices.Add(*SelectedItem);
@@ -1504,7 +1471,7 @@ TSharedRef<ITableRow> SFoliageBakerLeafUVPreview::GenerateMaterialSectionRow(
 		OwnerTable)
 	[
 		SNew(STextBlock)
-		.Text(Option.IsValid() ? Option->DisplayName : FText::GetEmpty())
+		.Text(Option->DisplayName)
 	];
 }
 
@@ -1512,34 +1479,30 @@ TSharedRef<ITableRow> SFoliageBakerLeafUVPreview::GenerateIslandRow(
 	TSharedPtr<int32> IslandIndex,
 	const TSharedRef<STableViewBase>& OwnerTable) const
 {
-	FText RowText = FText::GetEmpty();
-	if (IslandIndex.IsValid() && UVIslands.IsValidIndex(*IslandIndex))
+	const FFoliageBakerLeafUVIsland& Island = UVIslands[*IslandIndex];
+	const TOptional<FFoliageBakerLeafUVAnnotation> StoredAnnotation =
+		FindAnnotation(*IslandIndex);
+	const bool bHasAnnotation = StoredAnnotation.IsSet();
+	const FFoliageBakerLeafUVAnnotation Annotation =
+		StoredAnnotation.Get(FFoliageBakerLeafUVAnnotation());
+	FString MarkerState;
+	if (bHasAnnotation && Annotation.bHasPivot && Annotation.bHasTip)
 	{
-		const FFoliageBakerLeafUVIsland& Island = UVIslands[*IslandIndex];
-		const TOptional<FFoliageBakerLeafUVAnnotation> StoredAnnotation =
-			FindAnnotation(*IslandIndex);
-		const bool bHasAnnotation = StoredAnnotation.IsSet();
-		const FFoliageBakerLeafUVAnnotation Annotation =
-			StoredAnnotation.Get(FFoliageBakerLeafUVAnnotation());
-		FString MarkerState;
-		if (bHasAnnotation && Annotation.bHasPivot && Annotation.bHasTip)
-		{
-			MarkerState = TEXT("  [Done: P+T]");
-		}
-		else if (bHasAnnotation && Annotation.bHasPivot)
-		{
-			MarkerState = TEXT("  [P]");
-		}
-		else if (bHasAnnotation && Annotation.bHasTip)
-		{
-			MarkerState = TEXT("  [T]");
-		}
-		RowText = FText::FromString(FString::Printf(
-			TEXT("Island %d  (%d tri)%s"),
-			*IslandIndex,
-			Island.Triangles.Num(),
-			*MarkerState));
+		MarkerState = TEXT("  [Done: P+T]");
 	}
+	else if (bHasAnnotation && Annotation.bHasPivot)
+	{
+		MarkerState = TEXT("  [P]");
+	}
+	else if (bHasAnnotation && Annotation.bHasTip)
+	{
+		MarkerState = TEXT("  [T]");
+	}
+	const FText RowText = FText::FromString(FString::Printf(
+		TEXT("Island %d  (%d tri)%s"),
+		*IslandIndex,
+		Island.Triangles.Num(),
+		*MarkerState));
 	return SNew(STableRow<TSharedPtr<int32>>, OwnerTable)
 	[
 		SNew(STextBlock)
@@ -1551,7 +1514,7 @@ TSharedRef<SWidget> SFoliageBakerLeafUVPreview::GenerateTextureOptionWidget(
 	TSharedPtr<FFoliageBakerLeafUVTextureOption> Option) const
 {
 	return SNew(STextBlock)
-		.Text(Option.IsValid() ? Option->DisplayName : FText::GetEmpty());
+		.Text(Option->DisplayName);
 }
 
 FText SFoliageBakerLeafUVPreview::GetStatusText() const
@@ -1642,12 +1605,9 @@ FReply SFoliageBakerLeafUVPreview::ClearSelectedAnnotation()
 	int32 ClearedCount = 0;
 	for (const int32 IslandIndex : SelectedIslandIndices)
 	{
-		if (UVIslands.IsValidIndex(IslandIndex))
-		{
-			ClearedCount +=
-				SelectedLeafMaterialAnnotations.AnnotationsByIslandKey.Remove(
-					UVIslands[IslandIndex].AnnotationKey);
-		}
+		ClearedCount +=
+			SelectedLeafMaterialAnnotations.AnnotationsByIslandKey.Remove(
+				UVIslands[IslandIndex].AnnotationKey);
 	}
 	if (ClearedCount == 0)
 	{
@@ -1657,10 +1617,7 @@ FReply SFoliageBakerLeafUVPreview::ClearSelectedAnnotation()
 		InvalidatePreview();
 		return FReply::Handled();
 	}
-	if (IslandList.IsValid())
-	{
-		IslandList->RequestListRefresh();
-	}
+	IslandList->RequestListRefresh();
 	MarkLeafOwnershipDirty();
 	SaveSelectedLeafMaterialAnnotations();
 	StatusText = FText::Format(
@@ -1723,10 +1680,7 @@ FReply SFoliageBakerLeafUVPreview::HideSelectedIslands()
 	const int32 HiddenCount = SelectedIslandIndices.Num();
 	for (const int32 IslandIndex : SelectedIslandIndices)
 	{
-		if (UVIslands.IsValidIndex(IslandIndex))
-		{
-			HiddenIslandKeys.Add(MakeHiddenIslandKey(UVIslands[IslandIndex]));
-		}
+		HiddenIslandKeys.Add(MakeHiddenIslandKey(UVIslands[IslandIndex]));
 	}
 	SelectedIslandIndices.Reset();
 	SelectedIslandIndex = INDEX_NONE;
@@ -1883,10 +1837,7 @@ int32 SFoliageBakerLeafUVPreview::StoreLeafPointOnSelection(
 		InvalidatePreview();
 		return 0;
 	}
-	if (IslandList.IsValid())
-	{
-		IslandList->RequestListRefresh();
-	}
+	IslandList->RequestListRefresh();
 	MarkLeafOwnershipDirty();
 	SaveSelectedLeafMaterialAnnotations();
 	StatusText = FText::Format(
@@ -2115,8 +2066,7 @@ bool SFoliageBakerLeafUVPreview::DoesIslandIntersectUVRect(
 	const int32 IslandIndex,
 	const FBox2f& UVRect) const
 {
-	if (!UVIslands.IsValidIndex(IslandIndex)
-		|| !UVIslands[IslandIndex].Bounds.Intersect(UVRect))
+	if (!UVIslands[IslandIndex].Bounds.Intersect(UVRect))
 	{
 		return false;
 	}
@@ -2134,9 +2084,8 @@ bool SFoliageBakerLeafUVPreview::DoesIslandIntersectUVRect(
 bool SFoliageBakerLeafUVPreview::IsIslandHidden(
 	const int32 IslandIndex) const
 {
-	return UVIslands.IsValidIndex(IslandIndex)
-		&& HiddenIslandKeys.Contains(
-			MakeHiddenIslandKey(UVIslands[IslandIndex]));
+	return HiddenIslandKeys.Contains(
+		MakeHiddenIslandKey(UVIslands[IslandIndex]));
 }
 
 TOptional<FFoliageBakerLeafUVAnnotation>
@@ -2214,10 +2163,7 @@ void SFoliageBakerLeafUVPreview::ReloadSelectedLeafMaterialAnnotations()
 		return;
 	}
 	SelectedLeafMaterialAnnotations = MoveTemp(StoredAnnotations);
-	if (IslandList.IsValid())
-	{
-		IslandList->RequestListRefresh();
-	}
+	IslandList->RequestListRefresh();
 	MarkLeafOwnershipDirty();
 }
 
@@ -2296,15 +2242,13 @@ void SFoliageBakerLeafUVPreview::RefreshVisibleIslandOptions()
 			}
 		}
 	}
-	if (IslandList.IsValid())
 	{
 		TGuardValue<bool> SelectionGuard(bUpdatingIslandListSelection, true);
 		IslandList->ClearSelection();
 		IslandList->RequestListRefresh();
 		for (const TSharedPtr<int32>& Option : IslandOptions)
 		{
-			if (Option.IsValid()
-				&& SelectedIslandIndices.Contains(*Option))
+			if (SelectedIslandIndices.Contains(*Option))
 			{
 				IslandList->SetItemSelection(
 					Option,
@@ -2346,14 +2290,12 @@ void SFoliageBakerLeafUVPreview::ApplyIslandSelection(
 	}
 
 	TSharedPtr<int32> ActiveOption;
-	if (IslandList.IsValid())
 	{
 		TGuardValue<bool> SelectionGuard(bUpdatingIslandListSelection, true);
 		IslandList->ClearSelection();
 		for (const TSharedPtr<int32>& Option : IslandOptions)
 		{
-			if (Option.IsValid()
-				&& SelectedIslandIndices.Contains(*Option))
+			if (SelectedIslandIndices.Contains(*Option))
 			{
 				IslandList->SetItemSelection(
 					Option,
@@ -2409,10 +2351,7 @@ void SFoliageBakerLeafUVPreview::SelectIsland(
 void SFoliageBakerLeafUVPreview::InvalidatePreview()
 {
 	Invalidate(EInvalidateWidgetReason::Paint);
-	if (UVCanvas.IsValid())
-	{
-		UVCanvas->Invalidate(EInvalidateWidgetReason::Paint);
-	}
+	UVCanvas->Invalidate(EInvalidateWidgetReason::Paint);
 }
 
 void SFoliageBakerLeafUVPreview::MarkLeafOwnershipDirty()
@@ -2429,10 +2368,7 @@ void SFoliageBakerLeafUVPreview::BroadcastSelectedResolvedLeaves()
 		TSet<FString> SelectedIslandSignatures;
 		for (const int32 IslandIndex : SelectedIslandIndices)
 		{
-			if (UVIslands.IsValidIndex(IslandIndex))
-			{
-				SelectedIslandSignatures.Add(UVIslands[IslandIndex].Signature);
-			}
+			SelectedIslandSignatures.Add(UVIslands[IslandIndex].Signature);
 		}
 		for (const FFoliageBakerResolvedLeafCluster& ResolvedLeaf :
 			ResolvedLeafClusters)

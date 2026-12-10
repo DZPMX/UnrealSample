@@ -503,10 +503,6 @@ namespace
 			const int32 StaticMeshId = -1) override
 		{
 			const FMaterialRenderProxy* MaterialRenderProxy = MeshBatch.MaterialRenderProxy;
-			if (!MaterialRenderProxy)
-			{
-				return;
-			}
 			const FMaterial* Material = MaterialRenderProxy->GetMaterialNoFallback(FeatureLevel);
 			if (!Material || !Material->GetRenderingThreadShaderMap())
 			{
@@ -541,7 +537,7 @@ namespace
 				ComputeMeshOverrideSettings(MeshBatch);
 			FMeshDrawCommandSortKey SortKey = FMeshDrawCommandSortKey::Default;
 			SortKey.Generic.VertexShaderHash = 0;
-			SortKey.Generic.PixelShaderHash = static_cast<uint32>(FMath::Max(MeshBatch.SegmentIndex, 0));
+			SortKey.Generic.PixelShaderHash = static_cast<uint32>(MeshBatch.SegmentIndex);
 			BuildMeshDrawCommands(
 				MeshBatch,
 				BatchElementMask,
@@ -588,10 +584,6 @@ namespace
 		{
 			const FMaterialRenderProxy* MaterialRenderProxy =
 				MeshBatch.MaterialRenderProxy;
-			if (!MaterialRenderProxy || MeshBatch.SegmentIndex < 0)
-			{
-				return;
-			}
 			const FMaterial* Material =
 				MaterialRenderProxy->GetMaterialNoFallback(FeatureLevel);
 			if (!Material || !Material->GetRenderingThreadShaderMap())
@@ -854,9 +846,8 @@ namespace
 
 		virtual void GetStaticParameterSet(FStaticParameterSet& OutSet) const override
 		{
-			if (const FMaterialResource* Resource = MaterialInterface
-				? MaterialInterface->GetMaterialResource(GMaxRHIShaderPlatform)
-				: nullptr)
+			if (const FMaterialResource* Resource =
+				MaterialInterface->GetMaterialResource(GMaxRHIShaderPlatform))
 			{
 				Resource->GetStaticParameterSet(OutSet);
 			}
@@ -1038,17 +1029,16 @@ namespace
 		virtual EMaterialDomain GetMaterialDomain() const override { return MD_Surface; }
 		virtual bool IsTangentSpaceNormal() const override
 		{
-			if (const FMaterialResource* Resource = MaterialInterface
-				? MaterialInterface->GetMaterialResource(GMaxRHIShaderPlatform)
-				: nullptr)
+			if (const FMaterialResource* Resource =
+				MaterialInterface->GetMaterialResource(GMaxRHIShaderPlatform))
 			{
 				return Resource->IsTangentSpaceNormal();
 			}
 			return false;
 		}
-		virtual bool IsTwoSided() const override { return MaterialInterface && MaterialInterface->IsTwoSided(); }
-		virtual bool IsThinSurface() const override { return MaterialInterface && MaterialInterface->IsThinSurface(); }
-		virtual bool IsDitheredLODTransition() const override { return MaterialInterface && MaterialInterface->IsDitheredLODTransition(); }
+		virtual bool IsTwoSided() const override { return MaterialInterface->IsTwoSided(); }
+		virtual bool IsThinSurface() const override { return MaterialInterface->IsThinSurface(); }
+		virtual bool IsDitheredLODTransition() const override { return MaterialInterface->IsDitheredLODTransition(); }
 		virtual bool IsLightFunction() const override { return Material && Material->MaterialDomain == MD_LightFunction; }
 		virtual bool IsDeferredDecal() const override { return false; }
 		virtual bool IsUIMaterial() const override { return Material && Material->MaterialDomain == MD_UI; }
@@ -1087,7 +1077,7 @@ namespace
 		virtual bool IsShadingModelFromMaterialExpression() const override { return false; }
 		virtual float GetOpacityMaskClipValue() const override
 		{
-			return MaterialInterface ? MaterialInterface->GetOpacityMaskClipValue() : 0.5f;
+			return MaterialInterface->GetOpacityMaskClipValue();
 		}
 		virtual bool GetCastDynamicShadowAsMasked() const override { return false; }
 		virtual EMaterialShadingRate GetShadingRate() const override { return EMaterialShadingRate::MSR_1x1; }
@@ -1096,7 +1086,7 @@ namespace
 			return FString::Printf(
 				TEXT("FFoliageBakerMasked%s %s"),
 				GetMaskedOutputName(Output),
-				MaterialInterface ? *MaterialInterface->GetName() : TEXT("NULL"));
+				*MaterialInterface->GetName());
 		}
 		virtual bool IsPersistent() const override { return true; }
 		virtual FGuid GetMaterialId() const override { return MaskedOutputMaterialId; }
@@ -1191,11 +1181,6 @@ namespace
 			const FSceneView& View,
 			FMaterialRenderProxy& InitialMaterialRenderProxy)
 		{
-			if (bMeshElementInitialized)
-			{
-				return;
-			}
-
 			FDynamicMeshBuilder DynamicMeshBuilder(
 				View.GetFeatureLevel(),
 				MAX_STATIC_TEXCOORDS,
@@ -1226,7 +1211,6 @@ namespace
 					MeshElement);
 			LCI->CreatePrecomputedLightingUniformBuffer_RenderingThread(View.GetFeatureLevel());
 			MeshElement.LCI = LCI.Get();
-			bMeshElementInitialized = true;
 		}
 
 		FMeshBatch MakeMeshBatch(
@@ -1332,7 +1316,6 @@ namespace
 		TUniquePtr<FMeshRenderInfo> LCI;
 		FMeshBatch MeshElement;
 		FMeshBuilderResources MeshBuilderResources;
-		bool bMeshElementInitialized = false;
 	};
 
 	class FFoliageBakerFixedFrameWPOMesh final
@@ -1365,11 +1348,6 @@ namespace
 			const FSceneView& View,
 			FMaterialRenderProxy& InitialMaterialRenderProxy)
 		{
-			if (bMeshElementInitialized)
-			{
-				return;
-			}
-
 			FDynamicMeshBuilder DynamicMeshBuilder(
 				View.GetFeatureLevel(),
 				MAX_STATIC_TEXCOORDS,
@@ -1406,7 +1384,6 @@ namespace
 				BatchElement.NumPrimitives = Vertices.Num();
 				BatchElement.PrimitiveIdMode = PrimID_ForceZero;
 			}
-			bMeshElementInitialized = true;
 		}
 
 		FMeshBatch MakeMeshBatch(
@@ -1417,11 +1394,6 @@ namespace
 			Result.MaterialRenderProxy = &MaterialRenderProxy;
 			Result.SegmentIndex = VertexIndexOffset;
 			return Result;
-		}
-
-		bool HasGeometry() const
-		{
-			return !Vertices.IsEmpty();
 		}
 
 		const TArray<int32>& GetSourceVertexIndices() const
@@ -1505,7 +1477,6 @@ namespace
 		TUniquePtr<FMeshRenderInfo> LCI;
 		FMeshBatch MeshElement;
 		FMeshBuilderResources MeshBuilderResources;
-		bool bMeshElementInitialized = false;
 	};
 
 	void SetMaskedBakeError(FString& OutError, const FString& Message)
@@ -1602,10 +1573,6 @@ namespace
 	{
 		TStrongObjectPtr<UTextureRenderTarget2D> RenderTarget(
 			NewObject<UTextureRenderTarget2D>(GetTransientPackage()));
-		if (!RenderTarget.IsValid())
-		{
-			return RenderTarget;
-		}
 		RenderTarget->ClearColor = FLinearColor::Transparent;
 		RenderTarget->TargetGamma = 0.0f;
 		RenderTarget->InitCustomFormat(
@@ -1624,10 +1591,6 @@ namespace
 	{
 		TStrongObjectPtr<UTextureRenderTarget2D> RenderTarget(
 			NewObject<UTextureRenderTarget2D>(GetTransientPackage()));
-		if (!RenderTarget.IsValid())
-		{
-			return RenderTarget;
-		}
 		RenderTarget->ClearColor = ClearColor;
 		RenderTarget->TargetGamma = 0.0f;
 		RenderTarget->InitCustomFormat(
@@ -1867,7 +1830,7 @@ bool FFoliageBakerMaskedMaterialBaker::
 	TArray<int32> OutputToSourceVertexIndex;
 	const int64 SourceVertexCount64 =
 		static_cast<int64>(SourceTriangles.Num()) * 3;
-	if (SourceVertexCount64 <= 0 || SourceVertexCount64 > MAX_int32)
+	if (SourceVertexCount64 > MAX_int32)
 	{
 		SetMaskedBakeError(
 			OutError,
@@ -1911,10 +1874,6 @@ bool FFoliageBakerMaskedMaterialBaker::
 			SourceTriangles,
 			ResolvedMaterial.MaterialIndex,
 			PrimitiveBounds);
-		if (!Resource.Mesh->HasGeometry())
-		{
-			continue;
-		}
 		Resource.VertexIndexOffset = OutputToSourceVertexIndex.Num();
 		OutputToSourceVertexIndex.Append(
 			Resource.Mesh->GetSourceVertexIndices());
@@ -1931,9 +1890,7 @@ bool FFoliageBakerMaskedMaterialBaker::
 
 	const int32 OutputVertexCount = OutputToSourceVertexIndex.Num();
 	constexpr int32 MaxExactFloatOutputIndex = 1 << 24;
-	if (OutputVertexCount <= 0
-		|| OutputVertexCount != SourceVertexCount64
-		|| OutputVertexCount > MaxExactFloatOutputIndex)
+	if (OutputVertexCount > MaxExactFloatOutputIndex)
 	{
 		FlushRenderingCommands();
 		SetMaskedBakeError(
@@ -1946,13 +1903,11 @@ bool FFoliageBakerMaskedMaterialBaker::
 		static_cast<int32>(GetMax2DTextureDimension());
 	const int32 TextureWidth = FMath::Min(
 		MaxTextureDimension,
-		FMath::Max(
-			1,
-			FMath::CeilToInt(
-				FMath::Sqrt(static_cast<double>(OutputVertexCount)))));
+		FMath::CeilToInt(
+			FMath::Sqrt(static_cast<double>(OutputVertexCount))));
 	const int32 TextureHeight =
 		FMath::DivideAndRoundUp(OutputVertexCount, TextureWidth);
-	if (TextureHeight <= 0 || TextureHeight > MaxTextureDimension)
+	if (TextureHeight > MaxTextureDimension)
 	{
 		FlushRenderingCommands();
 		SetMaskedBakeError(
@@ -1965,14 +1920,6 @@ bool FFoliageBakerMaskedMaterialBaker::
 	FBakeRenderTargetScope RenderTargetScope;
 	TStrongObjectPtr<UTextureRenderTarget2D> PositionTarget =
 		RenderTargetScope.Add(CreateFixedFrameWPOPositionTarget(TextureSize));
-	if (!PositionTarget.IsValid())
-	{
-		FlushRenderingCommands();
-		SetMaskedBakeError(
-			OutError,
-			TEXT("Fixed-frame WPO bounds could not allocate its RGBA32F render target."));
-		return false;
-	}
 
 	FFoliageBakerDepthCorrectTileRequest ViewRequest;
 	ViewRequest.CaptureRayDirection = FVector::ForwardVector;
@@ -2048,12 +1995,6 @@ bool FFoliageBakerMaskedMaterialBaker::
 			for (FFoliageBakerFixedFrameWPOMaterialResources& Resource :
 				RenderPayload->Resources)
 			{
-				if (!Resource.MaterialProxy
-					|| !Resource.Mesh
-					|| !Resource.Mesh->HasGeometry())
-				{
-					continue;
-				}
 				Resource.MaterialProxy->UpdateUniformExpressionCacheIfNeeded(
 					RHICmdList,
 					View.GetFeatureLevel());
@@ -2168,14 +2109,6 @@ bool FFoliageBakerMaskedMaterialBaker::
 			OutputToSourceVertexIndex[OutputIndex];
 		const int32 SourceTriangleIndex = SourceVertexIndex / 3;
 		const int32 SourceCorner = SourceVertexIndex % 3;
-		if (!OutResult.Triangles.IsValidIndex(SourceTriangleIndex))
-		{
-			OutResult = FFoliageBakerFixedFrameWPOResult();
-			SetMaskedBakeError(
-				OutError,
-				TEXT("Fixed-frame WPO output mapped outside the source triangle array."));
-			return false;
-		}
 		OutResult.Triangles[SourceTriangleIndex].Vertices[SourceCorner] =
 			Position;
 		SeenOutputVertices[OutputIndex] = true;
@@ -2217,7 +2150,7 @@ bool FFoliageBakerMaskedMaterialBaker::
 		OutResult.RetainedSourceTriangleIndices.Add(SourceTriangleIndex);
 	}
 	OutResult.Triangles = MoveTemp(RetainedTriangles);
-	if (OutResult.Triangles.IsEmpty() || !FixedFrameBounds.IsValid)
+	if (OutResult.Triangles.IsEmpty())
 	{
 		OutResult = FFoliageBakerFixedFrameWPOResult();
 		SetMaskedBakeError(
@@ -2253,7 +2186,6 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 		* static_cast<int64>(Request.TextureSize.Y);
 	if (Request.TextureSize.X <= 0
 		|| Request.TextureSize.Y <= 0
-		|| ExpectedPixelCount <= 0
 		|| ExpectedPixelCount > MAX_int32
 		|| Request.CaptureRayDirection.IsNearlyZero()
 		|| Request.ProjectionAxisU.IsNearlyZero()
@@ -2310,15 +2242,6 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 	{
 		RoughnessTarget = RenderTargetScope.Add(CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor(0.5f, 0.5f, 0.5f), false));
 		SpecularTarget = RenderTargetScope.Add(CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor(0.5f, 0.5f, 0.5f), false));
-	}
-	if (!SourceTriangleIdTarget.IsValid()
-		|| (Request.bBakeBaseColor && !BaseColorTarget.IsValid())
-		|| (Request.bBakeObjectSpaceNormal && !ObjectSpaceNormalTarget.IsValid())
-		|| (Request.bBakeRoughnessSpecular
-			&& (!RoughnessTarget.IsValid() || !SpecularTarget.IsValid())))
-	{
-		SetMaskedBakeError(OutError, TEXT("Depth-correct tile bake could not allocate its render targets."));
-		return false;
 	}
 
 	TArray<FFoliageBakerDepthCorrectTileMaterialResources> Resources;

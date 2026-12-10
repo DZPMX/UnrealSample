@@ -20,8 +20,7 @@ public:
 
 	void Construct(const FArguments& InArgs);
 	void SetPreviewData(
-		TSharedPtr<const FFoliageBakerTreeHierarchyPreviewData> InPreviewData,
-		bool bFrameCamera = true);
+		TSharedPtr<const FFoliageBakerTreeHierarchyPreviewData> InPreviewData);
 	void SetHighlightedBranchIDs(const TSet<int32>& InBranchIDs);
 	void SetResolvedLeaves(
 		const TArray<FFoliageBakerResolvedLeafCluster>& InResolvedLeaves);

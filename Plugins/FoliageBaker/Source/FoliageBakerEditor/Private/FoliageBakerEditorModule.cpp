@@ -110,8 +110,7 @@ namespace
 
 	const FFoliageBakerFeatureDescriptor& GetFeatureDescriptor(const int32 Index)
 	{
-		const TArray<FFoliageBakerFeatureDescriptor>& Descriptors = GetFeatureDescriptors();
-		return Descriptors[FMath::Clamp(Index, 0, Descriptors.Num() - 1)];
+		return GetFeatureDescriptors()[Index];
 	}
 }
 
@@ -189,11 +188,6 @@ void FFoliageBakerEditorModule::RegisterMenus()
 	FToolMenuOwnerScoped OwnerScoped(this);
 	const TObjectPtr<UToolMenu> ToolsMenu =
 		UToolMenus::Get()->ExtendMenu(TEXT("LevelEditor.MainMenu.Tools"));
-	if (!ToolsMenu)
-	{
-		return;
-	}
-
 	FToolMenuSection& Section = ToolsMenu->FindOrAddSection(TEXT("FoliageBaker"));
 	Section.Label = LOCTEXT("FoliageBakerSection", "Foliage Baker");
 	Section.AddMenuEntry(
@@ -206,11 +200,6 @@ void FFoliageBakerEditorModule::RegisterMenus()
 	const TObjectPtr<UToolMenu> StaticMeshContextMenu =
 		UToolMenus::Get()->ExtendMenu(
 			TEXT("ContentBrowser.AssetContextMenu.StaticMesh"));
-	if (!StaticMeshContextMenu)
-	{
-		return;
-	}
-
 	StaticMeshContextMenu->FindOrAddSection(TEXT("GetAssetActions")).AddSubMenu(
 		TEXT("FoliageBakerProxyBake"),
 		LOCTEXT("StaticMeshContextMenuLabel", "Foliage Baker"),
@@ -535,10 +524,7 @@ int32 FFoliageBakerEditorModule::GetActiveWorkflowIndex() const
 void FFoliageBakerEditorModule::HandleWorkflowChanged(
 	const int32 NewWorkflowIndex)
 {
-	ActiveWorkflowIndex = FMath::Clamp(
-		NewWorkflowIndex,
-		DataBakeWorkflowIndex,
-		ProxyBakeWorkflowIndex);
+	ActiveWorkflowIndex = NewWorkflowIndex;
 	if (WorkflowSwitcher.IsValid())
 	{
 		WorkflowSwitcher->SetActiveWidgetIndex(
@@ -548,10 +534,7 @@ void FFoliageBakerEditorModule::HandleWorkflowChanged(
 
 void FFoliageBakerEditorModule::HandleFeatureChanged(const int32 NewFeatureIndex)
 {
-	ActiveFeatureIndex = FMath::Clamp(
-		NewFeatureIndex,
-		0,
-		GetFeatureDescriptors().Num() - 1);
+	ActiveFeatureIndex = NewFeatureIndex;
 	if (FeatureSwitcher.IsValid())
 	{
 		FeatureSwitcher->SetActiveWidgetIndex(ActiveFeatureIndex);

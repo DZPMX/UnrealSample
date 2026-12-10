@@ -39,10 +39,6 @@ namespace FoliageBakerToolChrome
 
 		const FSlateBrush* GetOptionalIcon(const FName IconName)
 		{
-			if (IconName.IsNone())
-			{
-				return nullptr;
-			}
 			const ISlateStyle& Style = FAppStyle::Get();
 			const FSlateBrush* Brush = Style.GetOptionalBrush(IconName);
 			return IsUsableBrush(Brush, Style) ? Brush : nullptr;
@@ -93,11 +89,11 @@ namespace FoliageBakerToolChrome
 			];
 	}
 
-	TSharedRef<SWidget> MakeRecessedPanel(TSharedRef<SWidget> Content, const FMargin Padding)
+	TSharedRef<SWidget> MakeRecessedPanel(TSharedRef<SWidget> Content)
 	{
 		return SNew(SBorder)
 			.BorderImage(RecessedBrush())
-			.Padding(Padding)
+			.Padding(FMargin(0.0f))
 			[
 				Content
 			];
@@ -181,8 +177,7 @@ namespace FoliageBakerToolChrome
 		const TAttribute<FText>& Label,
 		const TAttribute<FText>& Tooltip,
 		FOnClicked OnClicked,
-		const TAttribute<bool>& IsEnabled,
-		const bool bPrimary)
+		const TAttribute<bool>& IsEnabled)
 	{
 		TSharedRef<SHorizontalBox> Content = SNew(SHorizontalBox);
 		if (const FSlateBrush* Icon = GetOptionalIcon(IconName))
@@ -211,9 +206,7 @@ namespace FoliageBakerToolChrome
 			];
 
 		TSharedRef<SButton> Button = SNew(SButton)
-			.ButtonStyle(
-				FAppStyle::Get(),
-				bPrimary ? TEXT("PrimaryButton") : TEXT("Button"))
+			.ButtonStyle(FAppStyle::Get(), TEXT("Button"))
 			.ContentPadding(FMargin(10.0f, 4.0f))
 			.ToolTipText(Tooltip)
 			.IsEnabled(IsEnabled)

@@ -43,10 +43,6 @@ namespace UE::FoliageBaker::Cards::Geometry
 		{
 			OutMeshDescription.Empty();
 			OutMaterialSlots.Reset();
-			if (TrunkTriangles.IsEmpty())
-			{
-				return true;
-			}
 
 			FStaticMeshAttributes Attributes(OutMeshDescription);
 			Attributes.Register();
@@ -168,10 +164,6 @@ namespace UE::FoliageBaker::Cards::Geometry
 		FString& OutError)
 	{
 		OutResult = FRetainedTrunkResult();
-		if (TrunkTriangles.IsEmpty())
-		{
-			return true;
-		}
 
 		FMeshDescription TrunkMeshDescription;
 		TArray<FFoliageBakerMeshMaterialSlot> TrunkMaterialSlots;
@@ -188,8 +180,7 @@ namespace UE::FoliageBaker::Cards::Geometry
 
 		OutResult.OriginalTriangleCount = TrunkMeshDescription.Triangles().Num();
 		FMeshDescription ReducedTrunkMeshDescription(TrunkMeshDescription);
-		const float ClampedTrianglePercentage = FMath::Clamp(TrianglePercentage, 0.05f, 1.0f);
-		if (ClampedTrianglePercentage < 1.0f && TrunkMeshDescription.Triangles().Num() > 2)
+		if (TrianglePercentage < 1.0f && TrunkMeshDescription.Triangles().Num() > 2)
 		{
 			IMeshReductionManagerModule* MeshReductionModule =
 				FModuleManager::Get().LoadModulePtr<IMeshReductionManagerModule>("MeshReductionInterface");
@@ -211,7 +202,7 @@ namespace UE::FoliageBaker::Cards::Geometry
 			FMeshReductionSettings ReductionSettings;
 			ReductionSettings.TerminationCriterion =
 				EStaticMeshReductionTerimationCriterion::Triangles;
-			ReductionSettings.PercentTriangles = ClampedTrianglePercentage;
+			ReductionSettings.PercentTriangles = TrianglePercentage;
 			ReductionSettings.PercentVertices = 1.0f;
 			ReductionSettings.SilhouetteImportance = EMeshFeatureImportance::High;
 			ReductionSettings.TextureImportance = EMeshFeatureImportance::High;
@@ -292,11 +283,6 @@ namespace UE::FoliageBaker::Cards::Geometry
 		const PlaneCover::FPlaneProxyPlaneInfo& SecondaryCapture =
 			CaptureGeometry.PlaneInfos[1];
 		const FVector PrimaryCaptureNormal = PrimaryCapture.Normal.GetSafeNormal();
-		if (PrimaryCaptureNormal.IsNearlyZero())
-		{
-			OutError = TEXT("Single Plane - Two Views Billboard has an invalid primary capture direction.");
-			return false;
-		}
 
 		TArray<PlaneCover::FPlaneProxyPlaneInfo> OutputPlaneInfos;
 		PlaneCover::FPlaneProxyPlaneInfo& OutputPlane =
@@ -330,17 +316,6 @@ namespace UE::FoliageBaker::Cards::Geometry
 		PlaneCover::FPlaneProxyMeshStats& OutStats,
 		FString& OutError)
 	{
-		if (CaptureGeometry.PlaneInfos.IsEmpty())
-		{
-			OutError = TEXT("MultiBillboard has no generated planes to prepare for runtime rotation.");
-			return false;
-		}
-		if (PlaneGroupIndices.Num() != CaptureGeometry.PlaneInfos.Num())
-		{
-			OutError = TEXT("MultiBillboard cluster mapping does not match generated plane count.");
-			return false;
-		}
-
 		TArray<PlaneCover::FPlaneProxyPlaneInfo> OutputPlaneInfos = CaptureGeometry.PlaneInfos;
 		for (int32 PlaneIndex = 0; PlaneIndex < OutputPlaneInfos.Num(); ++PlaneIndex)
 		{
@@ -348,16 +323,7 @@ namespace UE::FoliageBaker::Cards::Geometry
 			const FVector AxisU = PlaneInfo.AxisU.GetSafeNormal();
 			const FVector AxisV = PlaneInfo.AxisV.GetSafeNormal();
 			const FVector Normal = PlaneInfo.Normal.GetSafeNormal();
-			const int32 ClusterIndex = PlaneGroupIndices[PlaneIndex];
-			if (AxisU.IsNearlyZero()
-				|| AxisV.IsNearlyZero()
-				|| Normal.IsNearlyZero()
-				|| !ClusterCenters.IsValidIndex(ClusterIndex))
-			{
-				OutError = TEXT("MultiBillboard generated a plane with an invalid local frame.");
-				return false;
-			}
-			const FVector ClusterCenter = ClusterCenters[ClusterIndex];
+			const FVector ClusterCenter = ClusterCenters[PlaneGroupIndices[PlaneIndex]];
 			const FVector PlaneCenter =
 				(PlaneInfo.Corners[0]
 					+ PlaneInfo.Corners[1]

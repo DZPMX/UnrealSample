@@ -41,11 +41,6 @@ namespace UE::FoliageBaker::MaterialResolver
 			const UMaterialInterface& MaterialInterface,
 			const TArray<FString>& Keywords)
 		{
-			if (Keywords.IsEmpty())
-			{
-				return false;
-			}
-
 			if (DoesAnyKeywordMatchName(Keywords, MaterialInterface.GetName()))
 			{
 				return true;
@@ -79,7 +74,6 @@ namespace UE::FoliageBaker::MaterialResolver
 
 		float ResolveAverage(const uint64 Sum, const int64 SampleCount)
 		{
-			check(SampleCount > 0);
 			return static_cast<float>(Sum) / (static_cast<float>(SampleCount) * 255.0f);
 		}
 	}
@@ -149,8 +143,7 @@ namespace UE::FoliageBaker::MaterialResolver
 
 	bool FMaterialKeywordMatchResult::IsMatch(const int32 MaterialIndex) const
 	{
-		return bEnabled
-			&& MatchingMaterialFlags.IsValidIndex(MaterialIndex)
+		return MatchingMaterialFlags.IsValidIndex(MaterialIndex)
 			&& MatchingMaterialFlags[MaterialIndex] != 0;
 	}
 
@@ -253,7 +246,7 @@ namespace UE::FoliageBaker::MaterialResolver
 		Result.bEnabled = !Keywords.IsEmpty();
 
 		const TArray<FStaticMaterial>& SourceMaterials = StaticMesh.GetStaticMaterials();
-		Result.MatchingMaterialFlags.SetNumZeroed(FMath::Max(1, SourceMaterials.Num()));
+		Result.MatchingMaterialFlags.SetNumZeroed(SourceMaterials.Num());
 		if (!Result.bEnabled)
 		{
 			return Result;
@@ -262,9 +255,7 @@ namespace UE::FoliageBaker::MaterialResolver
 		for (int32 MaterialIndex = 0; MaterialIndex < Result.MatchingMaterialFlags.Num(); ++MaterialIndex)
 		{
 			const TStrongObjectPtr<UMaterialInterface> MaterialInterface(
-				SourceMaterials.IsValidIndex(MaterialIndex)
-					? SourceMaterials[MaterialIndex].MaterialInterface.Get()
-					: nullptr);
+				SourceMaterials[MaterialIndex].MaterialInterface.Get());
 			if (MaterialInterface
 				&& DoesMaterialOrParentNameMatchKeywords(
 					*MaterialInterface,

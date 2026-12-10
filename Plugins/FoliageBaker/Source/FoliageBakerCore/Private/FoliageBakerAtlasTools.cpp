@@ -9,7 +9,7 @@ namespace UE::FoliageBaker::Atlas
 
 	uint8 EncodeUnitFloat(const float Value)
 	{
-		return static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(FMath::Clamp(Value, 0.0f, 1.0f) * 255.0f), 0, 255));
+		return static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Value, 0.0f, 1.0f) * 255.0f));
 	}
 
 	FVector DecodeXYZNormal(const FColor& EncodedNormal)
@@ -137,7 +137,7 @@ namespace UE::FoliageBaker::Atlas
 			bool bHasAnySource = false;
 			for (int32 PixelIndex = 0; PixelIndex < PixelCount; ++PixelIndex)
 			{
-				if (SourceMask.IsValidIndex(PixelIndex) && SourceMask[PixelIndex])
+				if (SourceMask[PixelIndex])
 				{
 					OutNearestSource[PixelIndex] = PixelIndex;
 					bHasAnySource = true;
@@ -249,10 +249,6 @@ namespace UE::FoliageBaker::Atlas
 			const int32 MaxY = FMath::Clamp(PixelMin.Y + TileSize.Y - 1, 0, Height - 1);
 			const int32 RegionWidth = MaxX - MinX + 1;
 			const int32 RegionHeight = MaxY - MinY + 1;
-			if (RegionWidth <= 0 || RegionHeight <= 0)
-			{
-				return;
-			}
 
 			TBitArray<> SourceMask;
 			SourceMask.Init(false, RegionWidth * RegionHeight);
@@ -289,10 +285,6 @@ namespace UE::FoliageBaker::Atlas
 						continue;
 					}
 					const int32 SourceLocalIndex = NearestSource[ToLocalIndex(X, Y)];
-					if (SourceLocalIndex == INDEX_NONE)
-					{
-						continue;
-					}
 					FColor FilledColor = Pixels[
 						(MinY + SourceLocalIndex / RegionWidth) * Width
 						+ MinX + SourceLocalIndex % RegionWidth];
@@ -392,14 +384,7 @@ namespace UE::FoliageBaker::Atlas
 
 		for (int32 PixelIndex = 0; PixelIndex < OutTileOwners.Num(); ++PixelIndex)
 		{
-			const int32 SourceIndex = NearestSource[PixelIndex];
-			if (!OutTileOwners.IsValidIndex(SourceIndex)
-				|| OutTileOwners[SourceIndex] == MAX_uint16)
-			{
-				OutTileOwners.Reset();
-				return false;
-			}
-			OutTileOwners[PixelIndex] = OutTileOwners[SourceIndex];
+			OutTileOwners[PixelIndex] = OutTileOwners[NearestSource[PixelIndex]];
 		}
 		return true;
 	}
@@ -439,10 +424,6 @@ namespace UE::FoliageBaker::Atlas
 				continue;
 			}
 
-			MinUFraction = FMath::Clamp(MinUFraction, 0.0, 1.0);
-			MaxUFraction = FMath::Clamp(MaxUFraction, 0.0, 1.0);
-			MinVFraction = FMath::Clamp(MinVFraction, 0.0, 1.0);
-			MaxVFraction = FMath::Clamp(MaxVFraction, 0.0, 1.0);
 			const bool bCropsTile = MinUFraction > CropEpsilon
 				|| MaxUFraction < 1.0 - CropEpsilon
 				|| MinVFraction > CropEpsilon

@@ -24,8 +24,6 @@ public class FoliageBakerEditorCommon : ModuleRules
 				"Engine",
 				"InputCore",
 				"MessageLog",
-				"Slate",
-				"SlateCore",
 				"StaticMeshEditor",
 				"UnrealEd",
 				"PropertyEditor",

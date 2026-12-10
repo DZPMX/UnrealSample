@@ -42,7 +42,8 @@ public:
 		FFoliageBakerSourceMeshData& OutData,
 		FString& OutError);
 
-	static bool ComputeBounds(
+	/** Both callers pass at least one triangle, so the box is always valid. */
+	static void ComputeBounds(
 		const TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>& Triangles,
 		FBoxSphereBounds& OutBounds);
 };

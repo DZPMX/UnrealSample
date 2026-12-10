@@ -29,9 +29,6 @@ public:
 	/** A fact that needs no label. */
 	void AddLine(const FString& Line);
 
-	const FString& GetOpening() const;
-	const TArray<FEntry>& GetEntries() const;
-
 	FString ToString() const;
 
 	/** The report of a bake that stopped: the subject and why it failed. */

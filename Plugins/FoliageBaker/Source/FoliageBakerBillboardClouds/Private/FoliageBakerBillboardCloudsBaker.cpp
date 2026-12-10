@@ -148,21 +148,16 @@ namespace
 
 	UE::FoliageBaker::PlaneCover::FPlaneProxySet RemapPlaneCoverResultToSourceTriangles(
 		const UE::FoliageBaker::PlaneCover::FPlaneProxySet& BillboardResult,
-		const TArray<int32>& BillboardToSourceTriangleIndices,
-		const int32 SourceTriangleCount)
+		const TArray<int32>& BillboardToSourceTriangleIndices)
 	{
 		UE::FoliageBaker::PlaneCover::FPlaneProxySet RemappedResult = BillboardResult;
-		RemappedResult.SourceTriangleCount = SourceTriangleCount;
 		for (UE::FoliageBaker::PlaneCover::FPlaneProxyInput& Plane : RemappedResult.Planes)
 		{
 			TArray<int32> RemappedTriangleIndices;
 			RemappedTriangleIndices.Reserve(Plane.TriangleIndices.Num());
 			for (const int32 BillboardTriangleIndex : Plane.TriangleIndices)
 			{
-				if (BillboardToSourceTriangleIndices.IsValidIndex(BillboardTriangleIndex))
-				{
-					RemappedTriangleIndices.Add(BillboardToSourceTriangleIndices[BillboardTriangleIndex]);
-				}
+				RemappedTriangleIndices.Add(BillboardToSourceTriangleIndices[BillboardTriangleIndex]);
 			}
 			Plane.TriangleIndices = MoveTemp(RemappedTriangleIndices);
 		}
@@ -170,9 +165,8 @@ namespace
 	}
 
 	int32 AppendTrunkCrossCardPlanes(
-		const TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>& SourceTriangles,
 		const TArray<int32>& TrunkTriangleIndices,
-		const int32 RequestedTrunkPlaneCount,
+		const int32 TrunkPlaneCount,
 		UE::FoliageBaker::PlaneCover::FPlaneProxySet& InOutResult)
 	{
 		if (TrunkTriangleIndices.IsEmpty())
@@ -180,45 +174,16 @@ namespace
 			return 0;
 		}
 
-		FBox TrunkBounds(ForceInit);
-		double TrunkArea = 0.0;
-		for (const int32 TriangleIndex : TrunkTriangleIndices)
-		{
-			if (!SourceTriangles.IsValidIndex(TriangleIndex))
-			{
-				continue;
-			}
-
-			const UE::FoliageBaker::PlaneCover::FSourceTriangle& Triangle = SourceTriangles[TriangleIndex];
-			TrunkArea += Triangle.Area;
-			for (const FVector& Vertex : Triangle.Vertices)
-			{
-				TrunkBounds += Vertex;
-			}
-		}
-
-		if (!TrunkBounds.IsValid)
-		{
-			return 0;
-		}
-
-		const int32 TrunkPlaneCount = FMath::Clamp(RequestedTrunkPlaneCount, 2, 8);
 		for (int32 PlaneIndex = 0; PlaneIndex < TrunkPlaneCount; ++PlaneIndex)
 		{
 			const double AngleRadians = static_cast<double>(PlaneIndex) * UE_DOUBLE_PI / static_cast<double>(TrunkPlaneCount);
 			const FVector Normal(FMath::Cos(AngleRadians), FMath::Sin(AngleRadians), 0.0);
 			const FVector AxisV = FVector::UpVector;
-			FVector AxisU = FVector::CrossProduct(AxisV, Normal).GetSafeNormal();
-			if (AxisU.IsNearlyZero())
-			{
-				AxisU = FVector::RightVector;
-			}
+			const FVector AxisU = FVector::CrossProduct(AxisV, Normal).GetSafeNormal();
 
 			UE::FoliageBaker::PlaneCover::FPlaneProxyInput& Plane = InOutResult.Planes.AddDefaulted_GetRef();
 			Plane.Normal = Normal;
 			Plane.Rho = 0.0;
-			Plane.Score = TrunkArea;
-			Plane.CoveredArea = TrunkArea;
 			Plane.TriangleIndices = TrunkTriangleIndices;
 			Plane.bIsTrunkCard = true;
 			Plane.bUseFixedPlaneFrame = true;
@@ -226,8 +191,6 @@ namespace
 			Plane.FixedAxisV = AxisV;
 		}
 
-		InOutResult.CoveredTriangleCount += TrunkTriangleIndices.Num();
-		InOutResult.CoveredArea += TrunkArea;
 		return TrunkPlaneCount;
 	}
 
@@ -263,7 +226,7 @@ namespace
 			Split.BillboardTriangles.Num(),
 			TrunkPlaneCount,
 			*LayoutName,
-			FMath::Clamp(TrunkCardAtlasScale, 0.5, 2.0));
+			TrunkCardAtlasScale);
 	}
 
 	using FAtlasOutputSelection = UE::FoliageBaker::MaterialResolver::FMaterialOutputSelection;
@@ -454,12 +417,6 @@ namespace
 	{
 		const FAtlasOutputSelection OutputSelection =
 			BuildAtlasOutputSelection(Settings);
-		if (!OutputSelection.HasAnyOutput())
-		{
-			OutError = TEXT(
-				"No atlas outputs selected. Enable BaseColor/AlphaMask or Normal/Mask/Depth in the Billboard Clouds tool panel.");
-			return false;
-		}
 		if (Settings.TextureResolutionMode
 				== EFoliageBakerTextureResolutionMode::AutoWorldTexelSize
 			&& (!FMath::IsFinite(Settings.TargetTexelsPerMeter)
@@ -529,15 +486,11 @@ namespace
 			OutData.BillboardResult = UE::FoliageBaker::BillboardClouds::BuildKMeansPlaneCover(
 				OutData.TrunkSplit.BillboardTriangles,
 				OutData.KMeansSettings);
-			OutData.ProxyResult = RemapPlaneCoverResultToSourceTriangles(OutData.BillboardResult, OutData.TrunkSplit.BillboardToSourceTriangleIndices, OutData.Triangles.Num());
+			OutData.ProxyResult = RemapPlaneCoverResultToSourceTriangles(OutData.BillboardResult, OutData.TrunkSplit.BillboardToSourceTriangleIndices);
 			OutData.bHasBillboardResult = true;
 		}
-		else
-		{
-			OutData.ProxyResult.SourceTriangleCount = OutData.Triangles.Num();
-		}
 
-		OutData.TrunkPlaneCount = AppendTrunkCrossCardPlanes(OutData.Triangles, OutData.TrunkSplit.TrunkTriangleIndices, RequestedTrunkPlaneCount, OutData.ProxyResult);
+		OutData.TrunkPlaneCount = AppendTrunkCrossCardPlanes(OutData.TrunkSplit.TrunkTriangleIndices, RequestedTrunkPlaneCount, OutData.ProxyResult);
 		if (OutData.ProxyResult.Planes.IsEmpty())
 		{
 			OutError = TEXT("no Billboard Clouds planes or trunk card planes were generated.");
@@ -577,7 +530,7 @@ namespace
 	{
 		OutData.OutputSelection = BuildAtlasOutputSelection(EditorSettings);
 		int32 AlphaAwareCroppedPlaneCount = 0;
-		if (CoverData.Settings.bEnableAlphaAwareTileCrop && !MeshData.PlaneInfos.IsEmpty())
+		if (CoverData.Settings.bEnableAlphaAwareTileCrop)
 		{
 			FAtlasOutputSelection CropOutputSelection;
 			CropOutputSelection.bColorAtlas = true;
@@ -747,17 +700,14 @@ namespace
 				EditorSettings,
 				OutputFolders,
 				AssetDecision);
-		if (OutData.OutputSelection.bMaterialScalarAverages)
+		if (!UE::FoliageBaker::MaterialResolver::ResolveTrunkLeafMaterialScalarParameters(
+				OutData.AtlasStats.MaterialAverages,
+				UE::FoliageBaker::ProxyAssets::GetTrunkLeafParameterNames(
+					EditorSettings),
+				MaterialParams.ScalarParameterValues,
+				OutError))
 		{
-			if (!UE::FoliageBaker::MaterialResolver::ResolveTrunkLeafMaterialScalarParameters(
-					OutData.AtlasStats.MaterialAverages,
-					UE::FoliageBaker::ProxyAssets::GetTrunkLeafParameterNames(
-						EditorSettings),
-					MaterialParams.ScalarParameterValues,
-					OutError))
-			{
-				return false;
-			}
+			return false;
 		}
 		OutData.Material = FFoliageBakerAssetBuilder::CreateMaterialInstanceAsset(
 			StaticMesh,
@@ -893,12 +843,9 @@ namespace
 				TEXT("%d, selected-LOD bounds radius: %.3f cm"),
 				CoverData.SourceLODIndex,
 				CoverData.FixedFrameWPOBounds.SphereRadius));
-		if (!TextureData.AtlasStats.MaterialAlphaPolicyDetails.IsEmpty())
-		{
-			Report.AddLine(
-				TEXT("alpha policy:")
-					+ TextureData.AtlasStats.MaterialAlphaPolicyDetails);
-		}
+		Report.AddLine(
+			TEXT("alpha policy:")
+				+ TextureData.AtlasStats.MaterialAlphaPolicyDetails);
 		Report.Add(
 			TEXT("mesh output"),
 			MeshOutputDetails);
@@ -1060,7 +1007,7 @@ namespace
 	{
 		// With an Add/Replace LOD output the proxy mesh is the source Static
 		// Mesh itself, which this bake changed but did not create.
-		if (BuildResult.MeshOutputMode == EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset && BuildResult.ProxyMesh)
+		if (BuildResult.MeshOutputMode == EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset)
 		{
 			OutCreatedAssets.Add(BuildResult.ProxyMesh);
 		}
@@ -1072,10 +1019,7 @@ namespace
 		{
 			OutCreatedAssets.Add(BuildResult.NormalAtlasTexture);
 		}
-		if (BuildResult.Material)
-		{
-			OutCreatedAssets.Add(BuildResult.Material);
-		}
+		OutCreatedAssets.Add(BuildResult.Material);
 	}
 }
 

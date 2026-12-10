@@ -21,18 +21,6 @@ namespace
 	constexpr int32 BvhLeafTriangleCount = 8;
 	constexpr uint32 DistanceBucketCount = 2048;
 
-	struct alignas(16) FGpuBvhNode
-	{
-		FVector3f BoundsMin = FVector3f::ZeroVector;
-		uint32 LeftChild = 0;
-		FVector3f BoundsMax = FVector3f::ZeroVector;
-		uint32 RightChild = 0;
-		uint32 FirstTriangle = 0;
-		uint32 TriangleCount = 0;
-		uint32 Padding0 = 0;
-		uint32 Padding1 = 0;
-	};
-
 	struct alignas(16) FGpuBvhTriangle
 	{
 		FVector3f A = FVector3f::ZeroVector;
@@ -43,6 +31,8 @@ namespace
 		float PaddingC = 0.0f;
 	};
 
+	// Orders the triangles in the leaf order of a median-split BVH. Only this
+	// order is uploaded; the BVH nodes themselves are not used.
 	class FBvhBuilder final
 	{
 	public:
@@ -66,42 +56,30 @@ namespace
 			}
 		}
 
-		bool Build(TArray<FGpuBvhNode>& OutNodes, TArray<FGpuBvhTriangle>& OutTriangles)
+		bool Build(TArray<FGpuBvhTriangle>& OutTriangles)
 		{
 			if (TriangleIndices.IsEmpty())
 			{
 				return false;
 			}
-			Nodes.Reset();
-			OrderedTriangles.Reset();
-			BuildNode(0, TriangleIndices.Num());
-			OutNodes = MoveTemp(Nodes);
+			AppendSubtreeTriangles(0, TriangleIndices.Num());
 			OutTriangles = MoveTemp(OrderedTriangles);
-			return !OutNodes.IsEmpty() && !OutTriangles.IsEmpty();
+			return true;
 		}
 
 	private:
-		int32 BuildNode(const int32 BeginIndex, const int32 EndIndex)
+		void AppendSubtreeTriangles(const int32 BeginIndex, const int32 EndIndex)
 		{
-			const int32 NodeIndex = Nodes.AddDefaulted();
-			FBox Bounds(ForceInit);
 			FBox CentroidBounds(ForceInit);
 			for (int32 OrderIndex = BeginIndex; OrderIndex < EndIndex; ++OrderIndex)
 			{
 				const FFoliageBakerTreeSkeletonTriangle& Triangle =
 					Triangles[TriangleIndices[OrderIndex]];
-				Bounds += Triangle.A;
-				Bounds += Triangle.B;
-				Bounds += Triangle.C;
 				CentroidBounds += (Triangle.A + Triangle.B + Triangle.C) / 3.0;
 			}
-			Nodes[NodeIndex].BoundsMin = FVector3f(Bounds.Min);
-			Nodes[NodeIndex].BoundsMax = FVector3f(Bounds.Max);
 			const int32 Count = EndIndex - BeginIndex;
 			if (Count <= BvhLeafTriangleCount)
 			{
-				Nodes[NodeIndex].FirstTriangle = OrderedTriangles.Num();
-				Nodes[NodeIndex].TriangleCount = Count;
 				for (int32 OrderIndex = BeginIndex; OrderIndex < EndIndex; ++OrderIndex)
 				{
 					const FFoliageBakerTreeSkeletonTriangle& Triangle =
@@ -111,7 +89,7 @@ namespace
 					GpuTriangle.B = FVector3f(Triangle.B);
 					GpuTriangle.C = FVector3f(Triangle.C);
 				}
-				return NodeIndex;
+				return;
 			}
 
 			const FVector CentroidSize = CentroidBounds.GetSize();
@@ -135,16 +113,12 @@ namespace
 						: FirstCoordinate < SecondCoordinate;
 				});
 			const int32 MiddleIndex = BeginIndex + Count / 2;
-			const int32 LeftChild = BuildNode(BeginIndex, MiddleIndex);
-			const int32 RightChild = BuildNode(MiddleIndex, EndIndex);
-			Nodes[NodeIndex].LeftChild = LeftChild;
-			Nodes[NodeIndex].RightChild = RightChild;
-			return NodeIndex;
+			AppendSubtreeTriangles(BeginIndex, MiddleIndex);
+			AppendSubtreeTriangles(MiddleIndex, EndIndex);
 		}
 
 		const TArray<FFoliageBakerTreeSkeletonTriangle>& Triangles;
 		TArray<int32> TriangleIndices;
-		TArray<FGpuBvhNode> Nodes;
 		TArray<FGpuBvhTriangle> OrderedTriangles;
 	};
 
@@ -438,21 +412,17 @@ namespace
 	{
 		TSharedPtr<FRHIGPUBufferReadback, ESPMode::ThreadSafe> ClassificationStatisticsReadback;
 		TSharedPtr<FRHIGPUBufferReadback, ESPMode::ThreadSafe> DistanceHistogramReadback;
-		TSharedPtr<FRHIGPUBufferReadback, ESPMode::ThreadSafe> OccupiedVoxelReadback;
 		TSharedPtr<FRHIGPUBufferReadback, ESPMode::ThreadSafe> SkeletonStatisticsReadback;
 		TSharedPtr<FRHIGPUBufferReadback, ESPMode::ThreadSafe> SkeletonReadback;
 		TSharedPtr<FRHIGPUBufferReadback, ESPMode::ThreadSafe> SkeletonDistanceReadback;
 		TRefCountPtr<FRDGPooledBuffer> VoxelStateBuffer;
 		TRefCountPtr<FRDGPooledBuffer> OccupiedVoxelBuffer;
-		TRefCountPtr<FRDGPooledBuffer> SortedOccupiedVoxelBuffer;
 		TRefCountPtr<FRDGPooledBuffer> SkeletonBuffer;
 		TRefCountPtr<FRDGPooledBuffer> SkeletonDistanceBuffer;
 		uint32 OccupiedVoxelCount = 0;
 		uint32 SkeletonVoxelCount = 0;
 		uint32 IntersectionEventCount = 0;
 		TArray<uint32> DistanceBucketCounts;
-		TArray<int32> OccupiedVoxelIndices;
-		TArray<float> OccupiedVoxelRadii;
 		TArray<int32> SkeletonVoxelIndices;
 		TArray<float> SkeletonVoxelRadii;
 	};
@@ -465,19 +435,15 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 	const int32 TargetResolution)
 {
 	FFoliageBakerGpuTreeSkeletonResult Result;
-	if (Triangles.IsEmpty()
-		|| !SourceBounds.IsValid
-		|| TargetResolution <= 0
-		|| GMaxRHIFeatureLevel < ERHIFeatureLevel::SM6)
+	if (GMaxRHIFeatureLevel < ERHIFeatureLevel::SM6)
 	{
 		Result.Report = TEXT("GPU skeletonization requires finite triangles and an SM6 RHI.");
 		return Result;
 	}
 
-	TArray<FGpuBvhNode> BvhNodes;
 	TArray<FGpuBvhTriangle> BvhTriangles;
 	FBvhBuilder BvhBuilder(Triangles);
-	if (!BvhBuilder.Build(BvhNodes, BvhTriangles))
+	if (!BvhBuilder.Build(BvhTriangles))
 	{
 		Result.Report = TEXT("GPU skeletonization could not build a finite source BVH.");
 		return Result;
@@ -548,8 +514,6 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 		TEXT("FoliageBakerTreeSkeletonClassificationStatistics"));
 	Payload->DistanceHistogramReadback = MakeShared<FRHIGPUBufferReadback, ESPMode::ThreadSafe>(
 		TEXT("FoliageBakerTreeSkeletonDistanceHistogram"));
-	Payload->OccupiedVoxelReadback = MakeShared<FRHIGPUBufferReadback, ESPMode::ThreadSafe>(
-		TEXT("FoliageBakerTreeSkeletonOccupiedVoxels"));
 	Payload->SkeletonStatisticsReadback = MakeShared<FRHIGPUBufferReadback, ESPMode::ThreadSafe>(
 		TEXT("FoliageBakerTreeSkeletonThinningStatistics"));
 	Payload->SkeletonReadback = MakeShared<FRHIGPUBufferReadback, ESPMode::ThreadSafe>(
@@ -564,7 +528,6 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 		 CellSize = static_cast<float>(CellSize),
 		 Pivot = FVector3f(Pivot),
 		 GridCellCount,
-		 TargetResolution,
 		 Payload](FRHICommandListImmediate& RHICmdList)
 		{
 			FRDGBuilder GraphBuilder(RHICmdList);
@@ -681,7 +644,7 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 	FRenderCommandFence ClassificationStatisticsFence;
 	ClassificationStatisticsFence.BeginFence();
 	ClassificationStatisticsFence.Wait(true);
-	if (Payload->OccupiedVoxelCount == 0 || !Payload->VoxelStateBuffer.IsValid())
+	if (Payload->OccupiedVoxelCount == 0)
 	{
 		Result.Report = TEXT("GPU global voxelization produced no occupied voxels.");
 		return Result;
@@ -697,7 +660,6 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 
 	ENQUEUE_RENDER_COMMAND(FoliageBakerMeasureGpuTreeDistances)(
 		[Dimensions,
-		 GridCellCount,
 		 SparseCapacity,
 		 Payload](FRHICommandListImmediate& RHICmdList)
 		{
@@ -851,12 +813,6 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 	FRenderCommandFence DistanceReadbackFence;
 	DistanceReadbackFence.BeginFence();
 	DistanceReadbackFence.Wait(true);
-	if (Payload->DistanceBucketCounts.Num() != static_cast<int32>(DistanceBucketCount)
-		|| !Payload->OccupiedVoxelBuffer.IsValid())
-	{
-		Result.Report = TEXT("GPU Euclidean distance bucketing did not produce a sparse volume.");
-		return Result;
-	}
 	TArray<uint32> DistanceBucketOffsets;
 	DistanceBucketOffsets.SetNumUninitialized(DistanceBucketCount);
 	uint32 RunningDistanceOffset = 0u;
@@ -873,7 +829,6 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 
 	ENQUEUE_RENDER_COMMAND(FoliageBakerThinGpuTreeSkeleton)(
 		[Dimensions,
-		 GridCellCount,
 		 SparseCapacity,
 		 DistanceBucketOffsets = MoveTemp(DistanceBucketOffsets),
 		 LastOccupiedDistanceBucket,
@@ -1045,10 +1000,6 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 				Statistics,
 				3 * sizeof(uint32));
 			GraphBuilder.QueueBufferExtraction(
-				SortedOccupiedVoxels,
-				&Payload->SortedOccupiedVoxelBuffer,
-				ERHIAccess::CopySrc);
-			GraphBuilder.QueueBufferExtraction(
 				SkeletonVoxels,
 				&Payload->SkeletonBuffer,
 				ERHIAccess::CopySrc);
@@ -1061,51 +1012,6 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 	FRenderCommandFence ThinningFence;
 	ThinningFence.BeginFence(FRenderCommandFence::ESyncDepth::RHIThread);
 	ThinningFence.Wait(true);
-	if (Payload->SortedOccupiedVoxelBuffer.IsValid())
-	{
-		ENQUEUE_RENDER_COMMAND(FoliageBakerCopyGpuTreeOccupiedVoxels)(
-			[SparseCapacity, Payload](FRHICommandListImmediate& RHICmdList)
-			{
-				Payload->OccupiedVoxelReadback->EnqueueCopy(
-					RHICmdList,
-					Payload->SortedOccupiedVoxelBuffer->GetRHI(),
-					SparseCapacity * sizeof(uint32));
-			});
-		FRenderCommandFence OccupiedCopyFence;
-		OccupiedCopyFence.BeginFence(FRenderCommandFence::ESyncDepth::RHIThread);
-		OccupiedCopyFence.Wait(true);
-		ENQUEUE_RENDER_COMMAND(FoliageBakerReadGpuTreeOccupiedVoxels)(
-			[CellSize, SparseCapacity, Payload](FRHICommandListImmediate& RHICmdList)
-			{
-				const uint32 ReadbackBytes = SparseCapacity * sizeof(uint32);
-				Payload->OccupiedVoxelReadback->Wait(RHICmdList, RHICmdList.GetGPUMask());
-				const TArrayView<const uint32> OccupiedView(
-					static_cast<const uint32*>(Payload->OccupiedVoxelReadback->Lock(ReadbackBytes)),
-					SparseCapacity);
-				Payload->OccupiedVoxelIndices.Reserve(SparseCapacity);
-				Payload->OccupiedVoxelRadii.Reserve(SparseCapacity);
-				for (uint32 OccupiedIndex = 0; OccupiedIndex < SparseCapacity; ++OccupiedIndex)
-				{
-					Payload->OccupiedVoxelIndices.Add(
-						static_cast<int32>(OccupiedView[OccupiedIndex]));
-				}
-				Payload->OccupiedVoxelReadback->Unlock();
-				for (uint32 BucketIndex = 0; BucketIndex < DistanceBucketCount; ++BucketIndex)
-				{
-					const float Radius = (static_cast<float>(BucketIndex) * 0.25f + 0.5f)
-						* static_cast<float>(CellSize);
-					for (uint32 BucketOffset = 0;
-						BucketOffset < Payload->DistanceBucketCounts[BucketIndex];
-						++BucketOffset)
-					{
-						Payload->OccupiedVoxelRadii.Add(Radius);
-					}
-				}
-			});
-		FRenderCommandFence OccupiedReadbackFence;
-		OccupiedReadbackFence.BeginFence();
-		OccupiedReadbackFence.Wait(true);
-	}
 	ENQUEUE_RENDER_COMMAND(FoliageBakerReadGpuTreeThinningStatistics)(
 		[SparseCapacity, Payload](FRHICommandListImmediate& RHICmdList)
 		{
@@ -1119,9 +1025,7 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 	FRenderCommandFence ThinningStatisticsFence;
 	ThinningStatisticsFence.BeginFence();
 	ThinningStatisticsFence.Wait(true);
-	if (Payload->SkeletonVoxelCount > 0
-		&& Payload->SkeletonBuffer.IsValid()
-		&& Payload->SkeletonDistanceBuffer.IsValid())
+	if (Payload->SkeletonVoxelCount > 0)
 	{
 		ENQUEUE_RENDER_COMMAND(FoliageBakerCopyGpuTreeSkeleton)(
 			[Payload](FRHICommandListImmediate& RHICmdList)
@@ -1173,8 +1077,6 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 
 	Result.OccupiedVoxelCount = static_cast<int32>(
 		FMath::Min<uint32>(Payload->OccupiedVoxelCount, MAX_int32));
-	Result.OccupiedVoxelIndices = MoveTemp(Payload->OccupiedVoxelIndices);
-	Result.OccupiedVoxelRadii = MoveTemp(Payload->OccupiedVoxelRadii);
 	Result.SkeletonVoxelIndices = MoveTemp(Payload->SkeletonVoxelIndices);
 	Result.SkeletonVoxelRadii = MoveTemp(Payload->SkeletonVoxelRadii);
 	Result.bSucceeded = !Result.SkeletonVoxelIndices.IsEmpty();

@@ -116,23 +116,15 @@ namespace UE::FoliageBaker::ProjectedMaterialBake
 
 		double ComputeProjectionCaptureDepth(
 			const PlaneCover::FCrackReductionProjection& Projection,
-			const TArray<PlaneCover::FSourceTriangle>& Triangles,
 			const FVector& CaptureRayDirection)
 		{
-			if (!Projection.ClippedPolygon.IsEmpty())
+			FVector Center = FVector::ZeroVector;
+			for (const FVector& Point : Projection.ClippedPolygon)
 			{
-				FVector Center = FVector::ZeroVector;
-				for (const FVector& Point : Projection.ClippedPolygon)
-				{
-					Center += Point;
-				}
-				Center /= static_cast<double>(Projection.ClippedPolygon.Num());
-				return FVector::DotProduct(Center, CaptureRayDirection);
+				Center += Point;
 			}
-
-			return Triangles.IsValidIndex(Projection.TriangleIndex)
-				? ComputeTriangleCaptureDepth(Triangles[Projection.TriangleIndex], CaptureRayDirection)
-				: TNumericLimits<double>::Lowest();
+			Center /= static_cast<double>(Projection.ClippedPolygon.Num());
+			return FVector::DotProduct(Center, CaptureRayDirection);
 		}
 
 		void SortBakeFragmentsFarToNear(
@@ -144,12 +136,8 @@ namespace UE::FoliageBaker::ProjectedMaterialBake
 			TriangleIndices.Sort(
 				[&Triangles, &CaptureRayDirection](const int32 A, const int32 B)
 				{
-					const double DepthA = Triangles.IsValidIndex(A)
-						? ComputeTriangleCaptureDepth(Triangles[A], CaptureRayDirection)
-						: TNumericLimits<double>::Lowest();
-					const double DepthB = Triangles.IsValidIndex(B)
-						? ComputeTriangleCaptureDepth(Triangles[B], CaptureRayDirection)
-						: TNumericLimits<double>::Lowest();
+					const double DepthA = ComputeTriangleCaptureDepth(Triangles[A], CaptureRayDirection);
+					const double DepthB = ComputeTriangleCaptureDepth(Triangles[B], CaptureRayDirection);
 					if (!FMath::IsNearlyEqual(DepthA, DepthB, 1.0e-6))
 					{
 						return DepthA > DepthB;
@@ -158,12 +146,12 @@ namespace UE::FoliageBaker::ProjectedMaterialBake
 				});
 
 			CrackReductionProjections.Sort(
-				[&Triangles, &CaptureRayDirection](
+				[&CaptureRayDirection](
 					const PlaneCover::FCrackReductionProjection& A,
 					const PlaneCover::FCrackReductionProjection& B)
 				{
-					const double DepthA = ComputeProjectionCaptureDepth(A, Triangles, CaptureRayDirection);
-					const double DepthB = ComputeProjectionCaptureDepth(B, Triangles, CaptureRayDirection);
+					const double DepthA = ComputeProjectionCaptureDepth(A, CaptureRayDirection);
+					const double DepthB = ComputeProjectionCaptureDepth(B, CaptureRayDirection);
 					if (!FMath::IsNearlyEqual(DepthA, DepthB, 1.0e-6))
 					{
 						return DepthA > DepthB;
@@ -184,18 +172,10 @@ namespace UE::FoliageBaker::ProjectedMaterialBake
 			int32& OutMatchingTriangleCount,
 			TArray<int32>& OutRasterSourceTriangleIndices)
 		{
-			OutMatchingTriangleCount = 0;
-			OutCustomTextureCoordinates.Reset();
-			OutRasterSourceTriangleIndices.Reset();
 			OutMeshDescription.Empty();
 			FStaticMeshAttributes(OutMeshDescription).Register();
 
-			const int32 DesiredUVChannels = FMath::Clamp(
-				Params.NumSourceUVChannels > 0
-					? Params.NumSourceUVChannels
-					: GetSourceMeshMaxUVChannelCount(Triangles),
-				1,
-				PlaneCover::MaxMaterialBakeUVChannels);
+			const int32 DesiredUVChannels = GetSourceMeshMaxUVChannelCount(Triangles);
 			const bool bFlipTextureV = Params.AtlasVConvention == PlaneCover::EAtlasVConvention::GeometryMinVToTextureMaxV;
 
 			FStaticMeshAttributes Attributes(OutMeshDescription);
@@ -235,8 +215,7 @@ namespace UE::FoliageBaker::ProjectedMaterialBake
 				const PlaneCover::FSourceTriangle& Triangle,
 				const FVector Positions[3]) -> bool
 			{
-				if (Params.MaterialIndexFilter.IsSet()
-					&& Triangle.MaterialIndex != Params.MaterialIndexFilter.GetValue())
+				if (Triangle.MaterialIndex != Params.MaterialIndexFilter)
 				{
 					return false;
 				}
@@ -328,10 +307,6 @@ namespace UE::FoliageBaker::ProjectedMaterialBake
 
 			for (const int32 TriangleIndex : TriangleIndices)
 			{
-				if (!Triangles.IsValidIndex(TriangleIndex))
-				{
-					continue;
-				}
 				const PlaneCover::FSourceTriangle& Triangle = Triangles[TriangleIndex];
 				const FVector Positions[3] = { Triangle.Vertices[0], Triangle.Vertices[1], Triangle.Vertices[2] };
 				if (AppendTriangleGeometry(TriangleIndex, Triangle, Positions))
@@ -342,10 +317,6 @@ namespace UE::FoliageBaker::ProjectedMaterialBake
 
 			for (const PlaneCover::FCrackReductionProjection& Projection : CrackReductionProjections)
 			{
-				if (!Triangles.IsValidIndex(Projection.TriangleIndex) || Projection.ClippedPolygon.Num() < 3)
-				{
-					continue;
-				}
 				const PlaneCover::FSourceTriangle& Triangle = Triangles[Projection.TriangleIndex];
 				for (int32 PolygonVertexIndex = 1; PolygonVertexIndex + 1 < Projection.ClippedPolygon.Num(); ++PolygonVertexIndex)
 				{
@@ -438,9 +409,7 @@ namespace UE::FoliageBaker::ProjectedMaterialBake
 		{
 			OutError = FString::Printf(
 				TEXT("Projected material bake found no triangles for material %d."),
-				Params.MaterialIndexFilter.IsSet()
-					? Params.MaterialIndexFilter.GetValue()
-					: INDEX_NONE);
+				Params.MaterialIndexFilter);
 			return false;
 		}
 

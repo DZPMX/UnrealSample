@@ -369,10 +369,6 @@ namespace
 		double TotalArea = 0.0;
 		for (const int32 TriangleIndex : TriangleIndices)
 		{
-			if (!Triangles.IsValidIndex(TriangleIndex))
-			{
-				continue;
-			}
 			const FTreeTriangle& Triangle = Triangles[TriangleIndex];
 			const FVector FirstPosition(VertexPositions[Triangle.VertexIDs[0]]);
 			const FVector SecondPosition(VertexPositions[Triangle.VertexIDs[1]]);
@@ -409,10 +405,6 @@ namespace
 		double MaximumProjection = TNumericLimits<double>::Lowest();
 		for (const int32 TriangleIndex : TriangleIndices)
 		{
-			if (!Triangles.IsValidIndex(TriangleIndex))
-			{
-				continue;
-			}
 			for (const FVertexID VertexID : Triangles[TriangleIndex].VertexIDs)
 			{
 				const double Projection = FVector::DotProduct(
@@ -585,8 +577,7 @@ namespace
 		for (const FFoliageBakerTreeSkeletonEdge& Edge : Skeleton.Edges)
 		{
 			if (IsSkeletonEdgeInBranch(Edge, BranchID)
-				&& !BranchEndNodeIDs.Contains(Edge.StartNodeID)
-				&& Skeleton.Nodes.IsValidIndex(Edge.StartNodeID))
+				&& !BranchEndNodeIDs.Contains(Edge.StartNodeID))
 			{
 				OutStartPosition = Skeleton.Nodes[Edge.StartNodeID].Position;
 				return true;
@@ -630,20 +621,12 @@ namespace
 			{
 				continue;
 			}
-			if (OutgoingEdgeIndices.IsValidIndex(Edge.StartNodeID))
-			{
-				OutgoingEdgeIndices[Edge.StartNodeID].Add(EdgeIndex);
-			}
-			if (IncomingEdgeIndices.IsValidIndex(Edge.EndNodeID))
-			{
-				IncomingEdgeIndices[Edge.EndNodeID] = EdgeIndex;
-			}
+			OutgoingEdgeIndices[Edge.StartNodeID].Add(EdgeIndex);
+			IncomingEdgeIndices[Edge.EndNodeID] = EdgeIndex;
 		}
 
 		const int32 StartNodeID = Skeleton.RootNodeID;
-		if (!Skeleton.Nodes.IsValidIndex(StartNodeID)
-			|| !OutgoingEdgeIndices.IsValidIndex(StartNodeID)
-			|| OutgoingEdgeIndices[StartNodeID].IsEmpty())
+		if (OutgoingEdgeIndices[StartNodeID].IsEmpty())
 		{
 			return false;
 		}
@@ -664,8 +647,7 @@ namespace
 				const double EdgeLength = MeasureCenterlineLength(Edge.Polyline);
 				const double CandidateScore =
 					PathScoreByNode[NodeID] + EdgeLength;
-				if (!PathScoreByNode.IsValidIndex(Edge.EndNodeID)
-					|| CandidateScore <= PathScoreByNode[Edge.EndNodeID])
+				if (CandidateScore <= PathScoreByNode[Edge.EndNodeID])
 				{
 					continue;
 				}
@@ -679,9 +661,7 @@ namespace
 		double MaximumPathScore = TNumericLimits<double>::Lowest();
 		for (const int32 NodeID : PendingNodeIDs)
 		{
-			if (!OutgoingEdgeIndices.IsValidIndex(NodeID)
-				|| !OutgoingEdgeIndices[NodeID].IsEmpty()
-				|| !PathScoreByNode.IsValidIndex(NodeID)
+			if (!OutgoingEdgeIndices[NodeID].IsEmpty()
 				|| PathScoreByNode[NodeID] <= MaximumPathScore)
 			{
 				continue;
@@ -690,7 +670,6 @@ namespace
 			MaximumPathScore = PathScoreByNode[NodeID];
 		}
 		if (!Skeleton.Nodes.IsValidIndex(EndNodeID)
-			|| !IncomingEdgeIndices.IsValidIndex(EndNodeID)
 			|| !Skeleton.Edges.IsValidIndex(IncomingEdgeIndices[EndNodeID]))
 		{
 			return false;
@@ -730,10 +709,6 @@ namespace
 		const FFoliageBakerTreeSkeletonResult& Skeleton,
 		FTrunkSkeletonPath& Path)
 	{
-		if (!Skeleton.Edges.IsValidIndex(Path.TerminalEdgeIndex))
-		{
-			return;
-		}
 		const FVector TerminalDirection = FindTerminalDirection(
 			Skeleton.Edges[Path.TerminalEdgeIndex],
 			Path.StartPosition,
@@ -748,8 +723,7 @@ namespace
 			++TriangleIndex)
 		{
 			if (TriangleSkeletonEdgeIndices[TriangleIndex]
-					!= Path.TerminalEdgeIndex
-				|| !Triangles.IsValidIndex(TriangleIndex))
+				!= Path.TerminalEdgeIndex)
 			{
 				continue;
 			}
@@ -763,10 +737,7 @@ namespace
 			}
 		}
 		Path.EndPosition += TerminalDirection * TerminalExtension;
-		if (!Path.Polyline.IsEmpty())
-		{
-			Path.Polyline.Last() = Path.EndPosition;
-		}
+		Path.Polyline.Last() = Path.EndPosition;
 	}
 
 	TSharedPtr<FFoliageBakerTreeHierarchyPreviewData> BuildSkeletonPreviewData(
@@ -795,8 +766,6 @@ namespace
 		}
 		PreviewData->SourceStaticMesh = &StaticMesh;
 		PreviewData->SourceLODIndex = SourceLODIndex;
-		PreviewData->SkeletonCellSize = Skeleton.CellSize;
-		PreviewData->WoodVolumeComponentCount = Skeleton.OccupiedComponentCount;
 
 		TMap<int32, int32> PreviewBranchIndexByID;
 		const int32 TrunkPreviewBranchIndex = PreviewData->Branches.AddDefaulted();
@@ -853,10 +822,6 @@ namespace
 		TriangleSkeletonEdgeIndices.Init(INDEX_NONE, Triangles.Num());
 		for (const int32 TriangleIndex : WoodTriangleIndices)
 		{
-			if (!Triangles.IsValidIndex(TriangleIndex))
-			{
-				continue;
-			}
 			const FTreeTriangle& Triangle = Triangles[TriangleIndex];
 			const FVector Center = (
 				FVector(VertexPositions[Triangle.VertexIDs[0]])
@@ -869,24 +834,11 @@ namespace
 			{
 				continue;
 			}
+			// Every non-trunk skeleton edge's branch has a preview branch.
 			const FFoliageBakerTreeSkeletonEdge& Edge = Skeleton.Edges[Closest.EdgeIndex];
-			const int32 BranchID = Edge.bTrunk
-				? INDEX_NONE
-				: Edge.BranchID;
-			int32 PreviewBranchIndex = INDEX_NONE;
-			if (Edge.bTrunk)
-			{
-				PreviewBranchIndex = TrunkPreviewBranchIndex;
-			}
-			else if (PreviewBranchIndexByID.Contains(BranchID))
-			{
-				PreviewBranchIndex = PreviewBranchIndexByID.FindChecked(BranchID);
-			}
-			if (PreviewData->Branches.IsValidIndex(PreviewBranchIndex))
-			{
-				ProvisionalPreviewBranchIndexByTriangle[TriangleIndex] =
-					PreviewBranchIndex;
-			}
+			ProvisionalPreviewBranchIndexByTriangle[TriangleIndex] = Edge.bTrunk
+				? TrunkPreviewBranchIndex
+				: PreviewBranchIndexByID.FindChecked(Edge.BranchID);
 		}
 
 		TArray<int32> PrimaryPreviewBranchIndices;
@@ -915,10 +867,6 @@ namespace
 			for (const int32 TriangleIndex :
 				WoodTriangleComponents[ComponentIndex].TriangleIndices)
 			{
-				if (!Triangles.IsValidIndex(TriangleIndex))
-				{
-					continue;
-				}
 				const FTreeTriangle& Triangle = Triangles[TriangleIndex];
 				const FVector A(VertexPositions[Triangle.VertexIDs[0]]);
 				const FVector B(VertexPositions[Triangle.VertexIDs[1]]);
@@ -1020,10 +968,6 @@ namespace
 			for (const int32 TriangleIndex :
 				WoodTriangleComponents[ComponentIndex].TriangleIndices)
 			{
-				if (!Triangles.IsValidIndex(TriangleIndex))
-				{
-					continue;
-				}
 				ReassignedWoodTriangleCount +=
 					ProvisionalPreviewBranchIndexByTriangle[TriangleIndex]
 						!= OwnerPreviewBranchIndex
@@ -1145,46 +1089,15 @@ namespace
 			Branch.LabelPosition =
 				(Branch.StartPosition + Branch.EndPosition) * 0.5;
 
-			FFoliageBakerTreeHierarchyPreviewNode& StartNode =
-				PreviewData->SkeletonNodes.AddDefaulted_GetRef();
-			const int32 StartNodeID = PreviewData->SkeletonNodes.Num() - 1;
-			StartNode.NodeID = StartNodeID;
-			StartNode.Position = Branch.StartPosition;
-			StartNode.Radius = MinimumPreviewRadius;
-			StartNode.Kind = bTrunk
-				? EFoliageBakerTreeHierarchyPreviewNodeKind::Root
-				: EFoliageBakerTreeHierarchyPreviewNodeKind::Fork;
-			if (bTrunk)
-			{
-				PreviewData->RootNodeID = StartNodeID;
-			}
-			FFoliageBakerTreeHierarchyPreviewNode& EndNode =
-				PreviewData->SkeletonNodes.AddDefaulted_GetRef();
-			EndNode.NodeID = PreviewData->SkeletonNodes.Num() - 1;
-			EndNode.ParentNodeID = StartNodeID;
-			EndNode.Position = Branch.EndPosition;
-			EndNode.Radius = MinimumPreviewRadius;
-			EndNode.Kind = EFoliageBakerTreeHierarchyPreviewNodeKind::Tip;
-
-			FFoliageBakerTreeHierarchyPreviewEdge& Edge =
-				PreviewData->SkeletonEdges.AddDefaulted_GetRef();
-			Edge.EdgeID = PreviewData->SkeletonEdges.Num() - 1;
-			Edge.StartNodeID = StartNodeID;
-			Edge.EndNodeID = EndNode.NodeID;
-			Edge.BranchID = Branch.BranchID;
-			Edge.ParentBranchID = Branch.ParentBranchID;
-			Edge.bTrunk = bTrunk;
-			Edge.Polyline = MoveTemp(PreviewPolyline);
-
 			const double PreviewRadius = bTrunk
 				? MinimumPreviewRadius * TrunkPreviewRadiusScale
 				: MinimumPreviewRadius;
 			for (int32 PointIndex = 1;
-				PointIndex < Edge.Polyline.Num();
+				PointIndex < PreviewPolyline.Num();
 				++PointIndex)
 			{
-				const FVector& SegmentStart = Edge.Polyline[PointIndex - 1];
-				const FVector& SegmentEnd = Edge.Polyline[PointIndex];
+				const FVector& SegmentStart = PreviewPolyline[PointIndex - 1];
+				const FVector& SegmentEnd = PreviewPolyline[PointIndex];
 				if (SegmentStart.Equals(SegmentEnd, MinimumGeometryScale))
 				{
 					continue;
@@ -1252,7 +1165,7 @@ FFoliageBakerTreeHierarchyBaker::Analyze(
 			++LeafTriangleCount;
 		}
 	}
-	if (LeafMaterialIndex == INDEX_NONE || LeafTriangleCount == 0)
+	if (LeafTriangleCount == 0)
 	{
 		Result.Report = FString::Printf(
 			TEXT("%s\n  failed: Selected Leaf Material Section %d is not referenced by Source LOD %d."),
@@ -1289,34 +1202,13 @@ FFoliageBakerTreeHierarchyBaker::Analyze(
 
 	const TVertexAttributesConstRef<FVector3f> VertexPositions =
 		SourceMeshDescription.GetVertexPositions();
-	TArray<int32> WoodComponentIDByTriangle;
-	WoodComponentIDByTriangle.Init(INDEX_NONE, Triangles.Num());
-	for (int32 ComponentIndex = 0;
-		ComponentIndex < WoodTriangleComponents.Num();
-		++ComponentIndex)
-	{
-		for (const int32 TriangleIndex :
-			WoodTriangleComponents[ComponentIndex].TriangleIndices)
-		{
-			if (WoodComponentIDByTriangle.IsValidIndex(TriangleIndex))
-			{
-				WoodComponentIDByTriangle[TriangleIndex] = ComponentIndex;
-			}
-		}
-	}
 	TArray<FFoliageBakerTreeSkeletonTriangle> SkeletonTriangles;
 	SkeletonTriangles.Reserve(WoodTriangleIndices.Num());
 	for (const int32 TriangleIndex : WoodTriangleIndices)
 	{
-		if (!Triangles.IsValidIndex(TriangleIndex))
-		{
-			continue;
-		}
 		const FTreeTriangle& Triangle = Triangles[TriangleIndex];
 		FFoliageBakerTreeSkeletonTriangle& SkeletonTriangle =
 			SkeletonTriangles.AddDefaulted_GetRef();
-		SkeletonTriangle.SourceComponentID =
-			WoodComponentIDByTriangle[TriangleIndex];
 		SkeletonTriangle.A = FVector(VertexPositions[Triangle.VertexIDs[0]]);
 		SkeletonTriangle.B = FVector(VertexPositions[Triangle.VertexIDs[1]]);
 		SkeletonTriangle.C = FVector(VertexPositions[Triangle.VertexIDs[2]]);
@@ -1370,38 +1262,33 @@ FFoliageBakerTreeHierarchyBaker::Analyze(
 		SourceMeshDescription.Vertices().Num();
 	Result.PreviewData->SourceVertexInstanceCount =
 		SourceMeshDescription.VertexInstances().Num();
-	Result.UnrootedSkeletonVoxelCount = Skeleton.UnrootedSkeletonVoxelCount;
 
 	Result.bSucceeded = true;
+	int32 VirtualBoneCount = 0;
 	int32 BoneRecordCount = 0;
 	int32 PrimaryBranchCount = 0;
 	int32 SubbranchCount = 0;
 	int32 ZeroAxisBoneRecordCount = 0;
 	double MaximumAxisExtent = 0.0;
 	double MaximumBehindPivotProjection = 0.0;
-	if (Result.PreviewData.IsValid())
+	for (const FFoliageBakerTreeHierarchyPreviewBranch& Branch :
+		Result.PreviewData->Branches)
 	{
-		for (const FFoliageBakerTreeHierarchyPreviewBranch& Branch :
-			Result.PreviewData->Branches)
-		{
-			if (Branch.BoneRecord.BoneID == INDEX_NONE)
-			{
-				continue;
-			}
-			++BoneRecordCount;
-			PrimaryBranchCount += Branch.BranchID != INDEX_NONE
-				&& Branch.ParentBranchID == INDEX_NONE ? 1 : 0;
-			SubbranchCount += Branch.ParentBranchID != INDEX_NONE ? 1 : 0;
-			ZeroAxisBoneRecordCount += Branch.BoneRecord.Axis.IsNearlyZero()
-				? 1
-				: 0;
-			MaximumAxisExtent = FMath::Max(
-				MaximumAxisExtent,
-				Branch.BoneRecord.AxisExtent);
-			MaximumBehindPivotProjection = FMath::Max(
-				MaximumBehindPivotProjection,
-				FMath::Max(-Branch.BoneRecord.MinimumAxisProjection, 0.0));
-		}
+		// Only a branch whose bone axis and preview line were built has joints.
+		VirtualBoneCount += Branch.Joints.IsEmpty() ? 0 : 1;
+		++BoneRecordCount;
+		PrimaryBranchCount += Branch.BranchID != INDEX_NONE
+			&& Branch.ParentBranchID == INDEX_NONE ? 1 : 0;
+		SubbranchCount += Branch.ParentBranchID != INDEX_NONE ? 1 : 0;
+		ZeroAxisBoneRecordCount += Branch.BoneRecord.Axis.IsNearlyZero()
+			? 1
+			: 0;
+		MaximumAxisExtent = FMath::Max(
+			MaximumAxisExtent,
+			Branch.BoneRecord.AxisExtent);
+		MaximumBehindPivotProjection = FMath::Max(
+			MaximumBehindPivotProjection,
+			FMath::Max(-Branch.BoneRecord.MinimumAxisProjection, 0.0));
 	}
 	const FString HierarchyDescription = bGenerateSubbranches
 		? TEXT("trunk -> primary branch -> subbranch -> leaf; deeper wood forks remain in the subbranch")
@@ -1414,9 +1301,7 @@ FFoliageBakerTreeHierarchyBaker::Analyze(
 		Result.BranchCount,
 		PrimaryBranchCount,
 		SubbranchCount,
-		Result.PreviewData.IsValid()
-			? Result.PreviewData->SkeletonEdges.Num()
-			: 0,
+		VirtualBoneCount,
 		BoneRecordCount,
 		ZeroAxisBoneRecordCount,
 		MaximumAxisExtent,
@@ -1522,16 +1407,14 @@ FFoliageBakerTreeHierarchyBaker::ResolveLeafOwnership(
 				FVector3d(VertexPositions[Triangle.VertexIDs[1]]));
 			const int32 ThirdVertexID = BranchSurfaceMesh.AppendVertex(
 				FVector3d(VertexPositions[Triangle.VertexIDs[2]]));
+			// Three new vertices always form a valid new triangle.
 			const int32 SurfaceTriangleID = BranchSurfaceMesh.AppendTriangle(
 				FirstVertexID,
 				SecondVertexID,
 				ThirdVertexID);
-			if (SurfaceTriangleID >= 0)
-			{
-				ParentBranchIDBySurfaceTriangleID.Add(
-					SurfaceTriangleID,
-					Branch.BranchID);
-			}
+			ParentBranchIDBySurfaceTriangleID.Add(
+				SurfaceTriangleID,
+				Branch.BranchID);
 		}
 	}
 	if (BranchSurfaceMesh.TriangleCount() == 0)
@@ -2067,6 +1950,7 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 		TextureWidth);
 	const int32 TextureTexelCount = TextureWidth * TextureHeight;
 
+	// Default-constructed half colors are zero, so unused texels stay zero.
 	TArray<FFloat16Color> PivotPositionPixels;
 	PivotPositionPixels.SetNum(TextureTexelCount);
 	TArray<FColor> PivotAxisPixels;
@@ -2083,16 +1967,6 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 		PivotAxisPixels[BoneID] = EncodeWindDataAxis(
 			Record,
 			WindDataGeometrySpanRangeCentimeters);
-	}
-	for (int32 TexelIndex = BoneRecordCount;
-		TexelIndex < TextureTexelCount;
-		++TexelIndex)
-	{
-		FFloat16Color& Pixel = PivotPositionPixels[TexelIndex];
-		Pixel.R.SetZero();
-		Pixel.G.SetZero();
-		Pixel.B.SetZero();
-		Pixel.A.SetZero();
 	}
 
 	FFoliageBakerAssetTransaction AssetTransaction;

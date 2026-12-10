@@ -67,11 +67,6 @@ struct FFoliageBakerProxyBakeMeshResult
 /** The outcome of one Proxy Bake batch. */
 struct FFoliageBakerProxyBakeBatchResult
 {
-	// Set when the batch did not start: the unmet requirement.
-	FText Blocker;
-	// The user closed the asset pre-check dialog or an output dialog, or
-	// cancelled the bake between meshes.
-	bool bCancelled = false;
 	// One entry per mesh that reached a result, in queue order.
 	TArray<FFoliageBakerProxyBakeMeshResult> MeshResults;
 };

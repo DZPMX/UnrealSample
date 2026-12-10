@@ -115,7 +115,6 @@ namespace UE::FoliageBaker::PlaneCover
 		int32 AtlasWidth = 0;
 		int32 AtlasHeight = 0;
 		int32 AtlasTileResolution = 0;
-		int32 AtlasTilePaddingPixels = 0;
 		double MinimumWorldTexelSizeCm = 0.0;
 		double MaximumWorldTexelSizeCm = 0.0;
 		int32 SourceTriangleCount = 0;
@@ -144,14 +143,6 @@ namespace UE::FoliageBaker::PlaneCover
 		double MaxU = 0.0;
 		double MinV = 0.0;
 		double MaxV = 0.0;
-		double MinSignedDistance = 0.0;
-		double MaxSignedDistance = 0.0;
-		double EnvelopeMinU = 0.0;
-		double EnvelopeMaxU = 0.0;
-		double EnvelopeMinV = 0.0;
-		double EnvelopeMaxV = 0.0;
-		double EnvelopeMinSignedDistance = 0.0;
-		double EnvelopeMaxSignedDistance = 0.0;
 		FVector Corners[4] = { FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector };
 		FVector2f AtlasUVs[4] = { FVector2f::ZeroVector, FVector2f::ZeroVector, FVector2f::ZeroVector, FVector2f::ZeroVector };
 		FVector2f BackAtlasUVs[4] = { FVector2f::ZeroVector, FVector2f::ZeroVector, FVector2f::ZeroVector, FVector2f::ZeroVector };
@@ -159,8 +150,6 @@ namespace UE::FoliageBaker::PlaneCover
 		FIntPoint AtlasTileSize = FIntPoint::ZeroValue;
 		FIntPoint BackAtlasPixelMin = FIntPoint::ZeroValue;
 		FIntPoint BackAtlasTileSize = FIntPoint::ZeroValue;
-		int32 AtlasTileResolution = 0;
-		int32 AtlasTilePaddingPixels = 0;
 		bool bHasBackFaceAtlas = false;
 		bool bUseCustomAuxiliaryUV = false;
 		FVector2f AuxiliaryUV = FVector2f::ZeroVector;

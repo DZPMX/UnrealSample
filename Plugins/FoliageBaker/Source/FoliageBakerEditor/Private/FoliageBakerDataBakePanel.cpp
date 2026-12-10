@@ -55,9 +55,9 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 				}
 			})
 		.OnLeafMaterialChanged_Lambda(
-			[this](const int32 LeafMaterialIndex)
+			[this]()
 			{
-				HandleDataBakeLeafMaterialChanged(LeafMaterialIndex);
+				HandleDataBakeLeafMaterialChanged();
 			});
 
 	ChildSlot
@@ -128,8 +128,7 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 								.ObjectPath_Lambda(
 									[this]()
 									{
-										return DataBakeSettings.IsValid()
-											&& DataBakeSettings->SourceStaticMesh
+										return DataBakeSettings->SourceStaticMesh
 											? DataBakeSettings->SourceStaticMesh->GetPathName()
 											: FString();
 									})
@@ -175,9 +174,7 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 									.Value_Lambda(
 										[this]() -> TOptional<int32>
 										{
-											return DataBakeSettings.IsValid()
-												? TOptional<int32>(DataBakeSettings->SourceLODIndex)
-												: TOptional<int32>();
+											return DataBakeSettings->SourceLODIndex;
 										})
 									.OnValueCommitted_Lambda(
 										[this](
@@ -228,9 +225,7 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 								.Value_Lambda(
 									[this]() -> TOptional<int32>
 									{
-										return DataBakeSettings.IsValid()
-											? TOptional<int32>(DataBakeSettings->VoxelResolution)
-											: TOptional<int32>();
+										return DataBakeSettings->VoxelResolution;
 									})
 								.OnValueCommitted_Lambda(
 									[this](
@@ -268,9 +263,7 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 							.Value_Lambda(
 								[this]()
 								{
-									return DataBakeSettings.IsValid()
-										? DataBakeSettings->PivotHierarchy
-										: EFoliageBakerPivotHierarchy::ThreeLevels;
+									return DataBakeSettings->PivotHierarchy;
 								})
 							.OnValueChanged_Lambda(
 								[this](const EFoliageBakerPivotHierarchy NewPivotHierarchy)
@@ -482,8 +475,7 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 													const TSharedPtr<int32> BranchID,
 													TArray<TSharedPtr<int32>>& OutChildren)
 												{
-													if (BranchID.IsValid()
-														&& DataBakeBranchChildren.Contains(*BranchID))
+													if (DataBakeBranchChildren.Contains(*BranchID))
 													{
 														OutChildren = DataBakeBranchChildren.FindChecked(*BranchID);
 													}
@@ -499,15 +491,13 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 														OwnerTable)
 													[
 														SNew(STextBlock)
-														.Text(BranchID.IsValid()
-															? (*BranchID == INDEX_NONE
-																? LOCTEXT("TreeHierarchyTrunkOption", "Trunk")
-																: FText::Format(
-																LOCTEXT(
-																	"TreeHierarchyBranchOption",
-																	"Branch ID {0}"),
-																FText::AsNumber(*BranchID)))
-															: FText::GetEmpty())
+														.Text(*BranchID == INDEX_NONE
+															? LOCTEXT("TreeHierarchyTrunkOption", "Trunk")
+															: FText::Format(
+															LOCTEXT(
+																"TreeHierarchyBranchOption",
+																"Branch ID {0}"),
+															FText::AsNumber(*BranchID)))
 													];
 												})
 											.OnSelectionChanged_Lambda(
@@ -577,15 +567,13 @@ SFoliageBakerDataBakePanel::GetLeafUVPreview() const
 
 FText SFoliageBakerDataBakePanel::GetAnalyzeBlocker() const
 {
-	if (!DataBakeSettings.IsValid()
-		|| DataBakeSettings->SourceStaticMesh == nullptr)
+	if (DataBakeSettings->SourceStaticMesh == nullptr)
 	{
 		return LOCTEXT(
 			"DataBakeNeedsStaticMesh",
 			"Choose a Static Mesh.");
 	}
-	if (!DataBakeLeafUVPreview.IsValid()
-		|| DataBakeLeafUVPreview->GetSelectedMaterialIndex() == INDEX_NONE)
+	if (DataBakeLeafUVPreview->GetSelectedMaterialIndex() == INDEX_NONE)
 	{
 		return LOCTEXT(
 			"DataBakeNeedsLeafMaterial",
@@ -630,9 +618,7 @@ FText SFoliageBakerDataBakePanel::GetWorkflowHint() const
 
 bool SFoliageBakerDataBakePanel::CanAnalyzeTreeHierarchy() const
 {
-	return DataBakeSettings.IsValid()
-		&& DataBakeLeafUVPreview.IsValid()
-		&& DataBakeLeafUVPreview->GetSelectedMaterialIndex() != INDEX_NONE
+	return DataBakeLeafUVPreview->GetSelectedMaterialIndex() != INDEX_NONE
 		&& DataBakeSettings->SourceStaticMesh != nullptr;
 }
 
@@ -682,14 +668,8 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::AnalyzeTreeHierarchy
 	{
 		DataBakePreviewData = Result.PreviewData;
 		RefreshDataBakeBranchOptions();
-		if (DataBakePreview.IsValid())
-		{
-			DataBakePreview->SetPreviewData(Result.PreviewData);
-		}
-		if (DataBakeLeafUVPreview.IsValid())
-		{
-			DataBakeLeafUVPreview->SetPreviewData(Result.PreviewData);
-		}
+		DataBakePreview->SetPreviewData(Result.PreviewData);
+		DataBakeLeafUVPreview->SetPreviewData(Result.PreviewData);
 	}
 
 	TArray<TSharedRef<FTokenizedMessage>> ResultMessages;
@@ -725,8 +705,7 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::AnalyzeTreeHierarchy
 
 bool SFoliageBakerDataBakePanel::CanResolveDataBakeLeafOwnership() const
 {
-	return DataBakeLeafUVPreview.IsValid()
-		&& DataBakeLeafUVPreview->CanResolveLeafOwnership();
+	return DataBakeLeafUVPreview->CanResolveLeafOwnership();
 }
 
 FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::ResolveDataBakeLeafOwnership()
@@ -745,8 +724,7 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::ResolveDataBakeLeafO
 
 bool SFoliageBakerDataBakePanel::CanBakeWindData() const
 {
-	return DataBakeSettings.IsValid()
-		&& DataBakeSettings->SourceStaticMesh != nullptr
+	return DataBakeSettings->SourceStaticMesh != nullptr
 		&& DataBakePreviewData.IsValid()
 		&& DataBakePreviewData->SourceStaticMesh.Get()
 			== DataBakeSettings->SourceStaticMesh.Get()
@@ -754,7 +732,6 @@ bool SFoliageBakerDataBakePanel::CanBakeWindData() const
 			== DataBakeSettings->SourceLODIndex
 		&& FFoliageBakerTreeHierarchyBaker::IsAnalysisCurrent(
 			*DataBakePreviewData)
-		&& DataBakeLeafUVPreview.IsValid()
 		&& DataBakeLeafUVPreview->CanResolveLeafOwnership();
 }
 
@@ -969,50 +946,30 @@ void SFoliageBakerDataBakePanel::ClearTreeHierarchyAnalysis()
 {
 	DataBakePreviewData.Reset();
 	RefreshDataBakeBranchOptions();
-	if (DataBakePreview.IsValid())
-	{
-		DataBakePreview->ClearPreview();
-	}
-	if (DataBakeLeafUVPreview.IsValid())
-	{
-		DataBakeLeafUVPreview->SetPreviewData(nullptr);
-	}
+	DataBakePreview->ClearPreview();
+	DataBakeLeafUVPreview->SetPreviewData(nullptr);
 }
 
 void SFoliageBakerDataBakePanel::RefreshDataBakeSourceInput()
 {
 	DataBakePreviewData.Reset();
 	RefreshDataBakeBranchOptions();
-	if (DataBakePreview.IsValid())
-	{
-		DataBakePreview->ClearPreview();
-	}
+	DataBakePreview->ClearPreview();
 	TWeakObjectPtr<UStaticMesh> SourceStaticMesh;
-	if (DataBakeSettings.IsValid()
-		&& DataBakeSettings->SourceStaticMesh)
+	if (DataBakeSettings->SourceStaticMesh)
 	{
 		SourceStaticMesh = DataBakeSettings->SourceStaticMesh.Get();
 	}
-	if (DataBakeLeafUVPreview.IsValid())
-	{
-		DataBakeLeafUVPreview->SetSourceMesh(
-			SourceStaticMesh,
-			DataBakeSettings.IsValid()
-				? DataBakeSettings->SourceLODIndex
-				: 0);
-	}
+	DataBakeLeafUVPreview->SetSourceMesh(
+		SourceStaticMesh,
+		DataBakeSettings->SourceLODIndex);
 }
 
-void SFoliageBakerDataBakePanel::HandleDataBakeLeafMaterialChanged(
-	const int32 LeafMaterialIndex)
+void SFoliageBakerDataBakePanel::HandleDataBakeLeafMaterialChanged()
 {
-	(void)LeafMaterialIndex;
 	DataBakePreviewData.Reset();
 	RefreshDataBakeBranchOptions();
-	if (DataBakePreview.IsValid())
-	{
-		DataBakePreview->ClearPreview();
-	}
+	DataBakePreview->ClearPreview();
 }
 
 void SFoliageBakerDataBakePanel::RefreshDataBakeBranchOptions()
@@ -1044,49 +1001,34 @@ void SFoliageBakerDataBakePanel::RefreshDataBakeBranchOptions()
 				});
 		}
 	}
-	if (DataBakeBranchList.IsValid())
+	DataBakeBranchList->ClearSelection();
+	DataBakeBranchList->ClearExpandedItems();
+	DataBakeBranchList->RequestTreeRefresh();
+	for (const TSharedPtr<int32>& Root : DataBakeBranchOptions)
 	{
-		DataBakeBranchList->ClearSelection();
-		DataBakeBranchList->ClearExpandedItems();
-		DataBakeBranchList->RequestTreeRefresh();
-		for (const TSharedPtr<int32>& Root : DataBakeBranchOptions)
+		DataBakeBranchList->SetItemExpansion(Root, true);
+	}
+	for (const TPair<int32, TArray<TSharedPtr<int32>>>& Entry : DataBakeBranchChildren)
+	{
+		for (const TSharedPtr<int32>& Branch : Entry.Value)
 		{
-			DataBakeBranchList->SetItemExpansion(Root, true);
-		}
-		for (const TPair<int32, TArray<TSharedPtr<int32>>>& Entry : DataBakeBranchChildren)
-		{
-			for (const TSharedPtr<int32>& Branch : Entry.Value)
-			{
-				DataBakeBranchList->SetItemExpansion(Branch, true);
-			}
+			DataBakeBranchList->SetItemExpansion(Branch, true);
 		}
 	}
-	if (DataBakePreview.IsValid())
-	{
-		DataBakePreview->SetHighlightedBranchIDs(
-			SelectedDataBakeBranchIDs);
-	}
+	DataBakePreview->SetHighlightedBranchIDs(
+		SelectedDataBakeBranchIDs);
 }
 
 void SFoliageBakerDataBakePanel::RefreshDataBakeBranchSelection()
 {
 	SelectedDataBakeBranchIDs.Reset();
-	if (DataBakeBranchList.IsValid())
+	for (const TSharedPtr<int32>& BranchID :
+		DataBakeBranchList->GetSelectedItems())
 	{
-		for (const TSharedPtr<int32>& BranchID :
-			DataBakeBranchList->GetSelectedItems())
-		{
-			if (BranchID.IsValid())
-			{
-				SelectedDataBakeBranchIDs.Add(*BranchID);
-			}
-		}
+		SelectedDataBakeBranchIDs.Add(*BranchID);
 	}
-	if (DataBakePreview.IsValid())
-	{
-		DataBakePreview->SetHighlightedBranchIDs(
-			SelectedDataBakeBranchIDs);
-	}
+	DataBakePreview->SetHighlightedBranchIDs(
+		SelectedDataBakeBranchIDs);
 }
 
 #undef LOCTEXT_NAMESPACE

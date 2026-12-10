@@ -18,8 +18,7 @@ namespace FoliageBakerToolChrome
 		FMargin Padding = FMargin(14.0f, 12.0f));
 
 	FOLIAGEBAKEREDITORCOMMON_API TSharedRef<SWidget> MakeRecessedPanel(
-		TSharedRef<SWidget> Content,
-		FMargin Padding = FMargin(0.0f));
+		TSharedRef<SWidget> Content);
 
 	FOLIAGEBAKEREDITORCOMMON_API TSharedRef<SWidget> MakeTitle(
 		const TAttribute<FText>& Text);
@@ -42,8 +41,7 @@ namespace FoliageBakerToolChrome
 		const TAttribute<FText>& Label,
 		const TAttribute<FText>& Tooltip,
 		FOnClicked OnClicked,
-		const TAttribute<bool>& IsEnabled = true,
-		bool bPrimary = false);
+		const TAttribute<bool>& IsEnabled = true);
 
 	FOLIAGEBAKEREDITORCOMMON_API TSharedRef<SWidget> MakeStepButton(
 		int32 StepNumber,

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "FoliageBakerMeshOutput.h"
 #include "UObject/StrongObjectPtr.h"
 
 class UFoliageBakerBillboardCloudsSettings;

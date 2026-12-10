@@ -108,10 +108,7 @@ namespace
 					.AutoHeight()
 					[
 						SNew(STextBlock)
-							.Text(FText::FromString(
-								Issue.StaticMesh
-									? Issue.StaticMesh->GetName()
-									: FString()))
+							.Text(FText::FromString(Issue.StaticMesh->GetName()))
 							.Font(FCoreStyle::GetDefaultFontStyle(
 								TEXT("Bold"),
 								10))
@@ -241,11 +238,6 @@ namespace
 	TOptional<EFoliageBakerAssetIssueResponse> AskHowToRespond(
 		const TArray<FFoliageBakerAssetIssue>& Issues)
 	{
-		if (!FSlateApplication::IsInitialized())
-		{
-			return TOptional<EFoliageBakerAssetIssueResponse>();
-		}
-
 		const TSharedRef<SWindow> Window = SNew(SWindow)
 			.Title(LOCTEXT("AssetIssuesWindowTitle", "Foliage Baker - Asset Pre-check"))
 			.SizingRule(ESizingRule::Autosized)
@@ -275,10 +267,6 @@ TArray<FFoliageBakerAssetIssue> FFoliageBakerAssetPrecheck::FindIssues(
 	TArray<FFoliageBakerAssetIssue> Issues;
 	for (const TStrongObjectPtr<UStaticMesh>& StaticMesh : StaticMeshes)
 	{
-		if (!StaticMesh)
-		{
-			continue;
-		}
 		for (const FAssetCheck& Check : Checks)
 		{
 			if (Check.HasIssue(*StaticMesh))
@@ -308,10 +296,6 @@ void FFoliageBakerAssetPrecheck::FixIssues(
 		"Fix Foliage Baker Asset Issues"));
 	for (const FFoliageBakerAssetIssue& Issue : Issues)
 	{
-		if (!Issue.StaticMesh)
-		{
-			continue;
-		}
 		for (const FAssetCheck& Check : Checks)
 		{
 			if (Check.Id == Issue.CheckId)

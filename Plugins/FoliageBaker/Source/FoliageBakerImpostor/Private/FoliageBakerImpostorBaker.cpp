@@ -266,7 +266,6 @@ namespace
 			TileInfo.MaxV = CenterV + OutSharedCaptureHalfExtent;
 			TileInfo.AtlasPixelMin = View.TilePixelMin;
 			TileInfo.AtlasTileSize = View.TileSize;
-			TileInfo.AtlasTileResolution = TileResolution;
 		}
 	}
 
@@ -277,12 +276,6 @@ namespace
 		FString& OutError)
 	{
 		const int32 PixelCount = InOutData.Stats.AtlasWidth * InOutData.Stats.AtlasHeight;
-		if (PixelCount <= 0 || InOutData.Views.IsEmpty())
-		{
-			OutError = TEXT("The Impostor capture grid is empty.");
-			return false;
-		}
-
 		InOutData.BaseColorPixels.Init(FColor(0, 0, 0, 0), PixelCount);
 		InOutData.NormalMaskDepthPixels.Init(
 			UE::FoliageBaker::Atlas::EncodeOctahedralNormal(
@@ -312,7 +305,7 @@ namespace
 		}
 		TArray<int32> ReferencedMaterialIndices = ReferencedMaterialSet.Array();
 		ReferencedMaterialIndices.Sort();
-		if (SourceTriangleIndices.IsEmpty() || ReferencedMaterialIndices.IsEmpty())
+		if (SourceTriangleIndices.IsEmpty())
 		{
 			OutError = TEXT("The selected LOD contains no rasterizable Impostor triangles.");
 			return false;
@@ -332,17 +325,12 @@ namespace
 			InOutData.PRTShadowPixels.Init(PRTShadow::UnoccludedCoefficients, PixelCount);
 		}
 
-		const double SharedCaptureHalfExtent = FMath::Max(InOutData.SharedCaptureHalfExtent, UE_DOUBLE_SMALL_NUMBER);
+		const double SharedCaptureHalfExtent = InOutData.SharedCaptureHalfExtent;
 		const FVector SharedCenter = InOutData.SourceBounds.Origin;
 		const TArray<UE::FoliageBaker::PlaneCover::FCrackReductionProjection> NoCrackReductionProjections;
 		for (int32 ViewIndex = 0; ViewIndex < InOutData.Views.Num(); ++ViewIndex)
 		{
 			const FImpostorCaptureView& View = InOutData.Views[ViewIndex];
-			if (!InOutData.TileInfos.IsValidIndex(ViewIndex))
-			{
-				OutError = FString::Printf(TEXT("Impostor frame %d has no matching tile geometry."), ViewIndex);
-				return false;
-			}
 			const UE::FoliageBaker::PlaneCover::FPlaneProxyPlaneInfo& PlaneInfo =
 				InOutData.TileInfos[ViewIndex];
 			const int32 TilePixelCount = View.TileSize.X * View.TileSize.Y;
@@ -660,31 +648,14 @@ namespace
 		return FMath::IsFinite(OutPoint.X) && FMath::IsFinite(OutPoint.Y);
 	}
 
-	bool BuildCutoutCoverageSupportPoints(
+	void BuildCutoutCoverageSupportPoints(
 		const TArray<FImpostorCaptureView>& Views,
 		const TArray<float>& CoverageValues,
 		const int32 AtlasWidth,
 		TArray<FVector2D>& OutSupportPoints,
 		int32& OutTileResolution)
 	{
-		if (Views.IsEmpty() || AtlasWidth <= 0)
-		{
-			return false;
-		}
-
 		const FIntPoint TileSize = Views[0].TileSize;
-		if (TileSize.X <= 0 || TileSize.Y <= 0)
-		{
-			return false;
-		}
-		for (const FImpostorCaptureView& View : Views)
-		{
-			if (View.TileSize != TileSize)
-			{
-				return false;
-			}
-		}
-
 		TArray<int32> MinCoveredX;
 		TArray<int32> MaxCoveredX;
 		MinCoveredX.Init(TileSize.X, TileSize.Y);
@@ -698,8 +669,7 @@ namespace
 				{
 					const int32 AtlasX = View.TilePixelMin.X + LocalX;
 					const int32 AtlasIndex = AtlasY * AtlasWidth + AtlasX;
-					if (CoverageValues.IsValidIndex(AtlasIndex)
-						&& CoverageValues[AtlasIndex] > 0.0f)
+					if (CoverageValues[AtlasIndex] > 0.0f)
 					{
 						MinCoveredX[LocalY] = FMath::Min(MinCoveredX[LocalY], LocalX);
 						MaxCoveredX[LocalY] = FMath::Max(MaxCoveredX[LocalY], LocalX);
@@ -730,7 +700,6 @@ namespace
 		}
 
 		OutTileResolution = FMath::Min(TileSize.X, TileSize.Y);
-		return OutSupportPoints.Num() > 1;
 	}
 
 	bool FindMinimumAreaCutoutOctagon(
@@ -846,18 +815,15 @@ namespace
 	{
 		TArray<FVector2D> SupportPoints;
 		int32 TileResolution = 0;
-		if (!BuildCutoutCoverageSupportPoints(
-				Views,
-				CoverageValues,
-				AtlasWidth,
-				SupportPoints,
-				TileResolution))
-		{
-			return false;
-		}
+		BuildCutoutCoverageSupportPoints(
+			Views,
+			CoverageValues,
+			AtlasWidth,
+			SupportPoints,
+			TileResolution);
 
 		const double RequestedGuardUV = ImpostorCutoutGuardPixels
-			/ static_cast<double>(FMath::Max(TileResolution, 1));
+			/ static_cast<double>(TileResolution);
 		if (FindMinimumAreaCutoutOctagon(SupportPoints, RequestedGuardUV, OutOutline))
 		{
 			return true;
@@ -900,11 +866,6 @@ namespace
 		FString& OutError)
 	{
 		OutMeshDescription.Empty();
-		if (Views.IsEmpty() || CoverageValues.IsEmpty() || AtlasWidth <= 0)
-		{
-			OutError = TEXT("The captured coverage is empty and cannot produce an Impostor cutout.");
-			return false;
-		}
 		TArray<FVector2D> Outline;
 		if (!BuildConservativeCutoutOctagon(Views, CoverageValues, AtlasWidth, Outline))
 		{
@@ -929,11 +890,11 @@ namespace
 		const FPolygonGroupID PolygonGroupID = OutMeshDescription.CreatePolygonGroup();
 		MaterialSlotNames[PolygonGroupID] = TEXT("ImpostorProxy");
 		const FVector Center = SourceBounds.Origin;
-		const double HalfExtent = FMath::Max(SharedCaptureHalfExtent, UE_DOUBLE_SMALL_NUMBER);
+		const double HalfExtent = SharedCaptureHalfExtent;
 		const auto EncodeStoredUV = [FrameGridSize](const FVector2D& CutoutUV)
 		{
-			const double U = (FMath::Clamp(CutoutUV.X, 0.0, 1.0) + 0.001) * 0.995;
-			const double V = (FMath::Clamp(CutoutUV.Y, 0.0, 1.0) + 0.001) * 0.995;
+			const double U = (CutoutUV.X + 0.001) * 0.995;
+			const double V = (CutoutUV.Y + 0.001) * 0.995;
 			return FVector2f(
 				static_cast<float>((U / FrameGridSize) / 10.0),
 				static_cast<float>((V / FrameGridSize) / 10.0));
@@ -1041,7 +1002,7 @@ namespace
 		Params.bSRGB = bSRGB;
 		Params.MipBackgroundColor = MipBackgroundColor;
 		Params.MipMode = MipMode;
-		const int32 TileResolution = FMath::Max(1, Stats.TileResolution);
+		const int32 TileResolution = Stats.TileResolution;
 		for (int32 TileY = 0; TileY < Stats.AtlasHeight; TileY += TileResolution)
 		{
 			for (int32 TileX = 0; TileX < Stats.AtlasWidth; TileX += TileResolution)
@@ -1122,12 +1083,6 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 {
 	FFoliageBakerImpostorBakeResult Result;
 	FString Error;
-	if (!Settings.bBakeBaseColorAlphaMask && !Settings.bBakeNormalMaskDepth
-		&& !Settings.bBakePRTShadowTex)
-	{
-		Result.Report = FString::Printf(TEXT("%s\n  failed: no Impostor texture output is enabled."), *SourceStaticMesh.GetName());
-		return Result;
-	}
 	if (Settings.TextureResolutionMode
 			== EFoliageBakerTextureResolutionMode::AutoWorldTexelSize
 		&& (!FMath::IsFinite(Settings.TargetTexelsPerMeter)
@@ -1201,7 +1156,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		BakeData.SharedCaptureHalfExtent);
 	if (!BakeViewAtlas(SourceStaticMesh, Settings, BakeData, Error))
 	{
-		Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), FString(Error.IsEmpty() ? TEXT("no visible Impostor pixels were captured.") : *Error));
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 		return Result;
 	}
 
@@ -1324,7 +1279,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 	// Use the same local-space half extent as the atlas depth encoding.
 	MaterialParams.ScalarParameterValues.Add({
 		Settings.DepthBoundsScaleParameterName,
-		static_cast<float>(FMath::Max(BakeData.SharedCaptureHalfExtent, UE_DOUBLE_SMALL_NUMBER))
+		static_cast<float>(BakeData.SharedCaptureHalfExtent)
 	});
 	MaterialParams.VectorParameterValues.Add({
 		Settings.PivotOffsetParameterName,
@@ -1415,7 +1370,6 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			return Result;
 		}
 		Result.ProxyMesh.Reset(&SourceStaticMesh);
-		Result.SourceMeshLODIndex = InstalledLODIndex;
 	}
 
 	Transaction.Commit();
@@ -1430,9 +1384,8 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 	AppendCreatedAsset(Result.PRTShadowTexture, Result.CreatedAssets);
 	AppendCreatedAsset(Result.MaterialInstance, Result.CreatedAssets);
 	const int32 AtlasPixelCount = BakeData.Stats.AtlasWidth * BakeData.Stats.AtlasHeight;
-	const double PaintedPixelPercent = AtlasPixelCount > 0
-		? static_cast<double>(BakeData.Stats.PaintedPixels) * 100.0 / static_cast<double>(AtlasPixelCount)
-		: 0.0;
+	const double PaintedPixelPercent =
+		static_cast<double>(BakeData.Stats.PaintedPixels) * 100.0 / static_cast<double>(AtlasPixelCount);
 	const double TexelAreaDensityScale = FMath::Square(
 		static_cast<double>(BakeData.SourceBounds.SphereRadius) / BakeData.SharedCaptureHalfExtent);
 	const double ActualWorldTexelSizeCm =

@@ -22,17 +22,6 @@ void FFoliageBakerBakeReport::AddLine(const FString& Line)
 	Entries.Add({ FString(), Line });
 }
 
-const FString& FFoliageBakerBakeReport::GetOpening() const
-{
-	return Opening;
-}
-
-const TArray<FFoliageBakerBakeReport::FEntry>&
-FFoliageBakerBakeReport::GetEntries() const
-{
-	return Entries;
-}
-
 FString FFoliageBakerBakeReport::ToString() const
 {
 	FString Text = Opening;

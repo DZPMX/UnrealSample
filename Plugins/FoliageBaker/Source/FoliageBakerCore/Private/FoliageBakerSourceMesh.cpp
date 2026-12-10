@@ -94,13 +94,8 @@ bool FFoliageBakerSourceMeshReader::Read(
 	{
 		return false;
 	}
-	if (!ComputeBounds(OutData.Triangles, OutData.SourceLODBounds))
-	{
-		OutError = FString::Printf(
-			TEXT("Source LOD %d has no valid bounds."),
-			SourceLODIndex);
-		return false;
-	}
+	// Extraction succeeds only with at least one triangle, so the bounds are valid.
+	ComputeBounds(OutData.Triangles, OutData.SourceLODBounds);
 
 	TSet<int32> ReferencedMaterialSet;
 	for (const UE::FoliageBaker::PlaneCover::FSourceTriangle& Triangle :
@@ -136,9 +131,6 @@ bool FFoliageBakerSourceMeshReader::Read(
 	const int32 EvaluatedVertexCount = OutData.Triangles.Num() * 3;
 	const int32 NonFiniteCulledTriangleCount =
 		OutData.Triangles.Num() - FixedFrameWPO.Triangles.Num();
-	check(
-		FixedFrameWPO.Triangles.Num()
-			== FixedFrameWPO.RetainedSourceTriangleIndices.Num());
 	TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>
 		RetainedSourceTriangles;
 	RetainedSourceTriangles.Reserve(
@@ -146,7 +138,6 @@ bool FFoliageBakerSourceMeshReader::Read(
 	for (const int32 SourceTriangleIndex :
 		FixedFrameWPO.RetainedSourceTriangleIndices)
 	{
-		check(OutData.Triangles.IsValidIndex(SourceTriangleIndex));
 		RetainedSourceTriangles.Add(
 			MoveTemp(OutData.Triangles[SourceTriangleIndex]));
 	}
@@ -177,7 +168,7 @@ bool FFoliageBakerSourceMeshReader::Read(
 	return true;
 }
 
-bool FFoliageBakerSourceMeshReader::ComputeBounds(
+void FFoliageBakerSourceMeshReader::ComputeBounds(
 	const TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>& Triangles,
 	FBoxSphereBounds& OutBounds)
 {
@@ -189,12 +180,5 @@ bool FFoliageBakerSourceMeshReader::ComputeBounds(
 			Bounds += Vertex;
 		}
 	}
-	if (!Bounds.IsValid)
-	{
-		OutBounds = FBoxSphereBounds(ForceInitToZero);
-		return false;
-	}
-
 	OutBounds = FBoxSphereBounds(Bounds);
-	return true;
 }

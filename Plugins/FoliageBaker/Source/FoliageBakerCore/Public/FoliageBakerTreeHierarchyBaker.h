@@ -10,34 +10,6 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyPreviewCylinder
 	double Radius = 1.0;
 };
 
-enum class EFoliageBakerTreeHierarchyPreviewNodeKind : uint8
-{
-	Root,
-	Fork,
-	Tip
-};
-
-struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyPreviewNode
-{
-	int32 NodeID = INDEX_NONE;
-	int32 ParentNodeID = INDEX_NONE;
-	FVector Position = FVector::ZeroVector;
-	double Radius = 1.0;
-	EFoliageBakerTreeHierarchyPreviewNodeKind Kind =
-		EFoliageBakerTreeHierarchyPreviewNodeKind::Tip;
-};
-
-struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyPreviewEdge
-{
-	int32 EdgeID = INDEX_NONE;
-	int32 StartNodeID = INDEX_NONE;
-	int32 EndNodeID = INDEX_NONE;
-	int32 BranchID = INDEX_NONE;
-	int32 ParentBranchID = INDEX_NONE;
-	bool bTrunk = false;
-	TArray<FVector> Polyline;
-};
-
 struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyPreviewJoint
 {
 	FVector Position = FVector::ZeroVector;
@@ -98,11 +70,6 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyPreviewData
 	int32 SourceTriangleCount = 0;
 	int32 SourceVertexCount = 0;
 	int32 SourceVertexInstanceCount = 0;
-	int32 RootNodeID = INDEX_NONE;
-	double SkeletonCellSize = 0.0;
-	int32 WoodVolumeComponentCount = 0;
-	TArray<FFoliageBakerTreeHierarchyPreviewNode> SkeletonNodes;
-	TArray<FFoliageBakerTreeHierarchyPreviewEdge> SkeletonEdges;
 	TArray<FFoliageBakerTreeHierarchyPreviewBranch> Branches;
 };
 
@@ -110,9 +77,6 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyAnalysisResult
 {
 	bool bSucceeded = false;
 	int32 BranchCount = 0;
-	// Skeleton voxels that are not connected to the trunk root. They get no
-	// branch: wood that does not touch the trunk has no skeleton of its own.
-	int32 UnrootedSkeletonVoxelCount = 0;
 	TSharedPtr<FFoliageBakerTreeHierarchyPreviewData> PreviewData;
 	FString Report;
 	// Set when the analysis succeeded but a large share of the skeleton is not

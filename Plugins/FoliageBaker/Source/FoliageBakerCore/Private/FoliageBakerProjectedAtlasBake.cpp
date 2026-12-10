@@ -6,8 +6,6 @@
 #include "FoliageBakerProjectedMaterialBake.h"
 #include "Engine/StaticMesh.h"
 #include "MaterialBakingStructures.h"
-#include "MaterialDomain.h"
-#include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
 
@@ -21,13 +19,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 			TArray<PlaneCover::FCrackReductionProjection> CrackReductionProjections;
 		};
 
-		FString GetDiagnosticName(const FPolicy& Policy)
-		{
-			return Policy.DiagnosticName.IsEmpty()
-				? FString(TEXT("Projected atlas"))
-				: Policy.DiagnosticName;
-		}
-
 		FColor ConvertEncodedObjectSpaceNormalToCaptureFrame(
 			const FColor& EncodedNormal,
 			const FVector& CaptureRayDirection)
@@ -39,7 +30,7 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 				.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector::UpVector);
 			const FVector Facing = (-CaptureRayDirection).GetSafeNormal();
 			const FVector Right = FVector::CrossProduct(FVector::UpVector, Facing).GetSafeNormal();
-			if (Facing.IsNearlyZero() || Right.IsNearlyZero())
+			if (Right.IsNearlyZero())
 			{
 				return EncodedNormal;
 			}
@@ -100,19 +91,13 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 			TSet<int32> MaterialIndices;
 			for (const int32 TriangleIndex : Fragments.TriangleIndices)
 			{
-				if (Triangles.IsValidIndex(TriangleIndex))
-				{
-					MaterialIndices.Add(Triangles[TriangleIndex].MaterialIndex);
-				}
+				MaterialIndices.Add(Triangles[TriangleIndex].MaterialIndex);
 			}
 			for (const PlaneCover::FCrackReductionProjection& Projection :
 				Fragments.CrackReductionProjections)
 			{
-				if (Triangles.IsValidIndex(Projection.TriangleIndex))
-				{
-					MaterialIndices.Add(
-						Triangles[Projection.TriangleIndex].MaterialIndex);
-				}
+				MaterialIndices.Add(
+					Triangles[Projection.TriangleIndex].MaterialIndex);
 			}
 
 			TArray<int32> Result = MaterialIndices.Array();
@@ -487,7 +472,7 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		OutResult = FResult();
 		OutError.Reset();
 
-		const FString DiagnosticName = GetDiagnosticName(Policy);
+		const FString& DiagnosticName = Policy.DiagnosticName;
 		const TArray<PlaneCover::FSourceTriangle>& Triangles = Inputs.Triangles;
 		const TArray<PlaneCover::FPlaneProxyPlaneInfo>& PlaneInfos = Inputs.PlaneInfos;
 		const PlaneCover::FPlaneProxyMeshStats& ProxyStats = Inputs.ProxyStats;
@@ -527,20 +512,18 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 			OutResult.PRTShadowPixels.Init(PRTShadow::UnoccludedCoefficients, AtlasPixelCount);
 		}
 
-		int64 PackedPaddedTilePixels = 0;
-		auto AccumulateTileStats = [&Stats, &PackedPaddedTilePixels](
+		int64 PackedTilePixels = 0;
+		auto AccumulateTileStats = [&Stats, &PackedTilePixels](
 			const FIntPoint& TileSize,
-			const int32 Padding,
 			const bool bBackFace)
 		{
 			if (TileSize.X <= 0 || TileSize.Y <= 0)
 			{
 				return;
 			}
-			const int32 SafePadding = FMath::Max(0, Padding);
-			PackedPaddedTilePixels +=
-				static_cast<int64>(TileSize.X + SafePadding * 2)
-				* static_cast<int64>(TileSize.Y + SafePadding * 2);
+			PackedTilePixels +=
+				static_cast<int64>(TileSize.X)
+				* static_cast<int64>(TileSize.Y);
 			if (bBackFace)
 			{
 				++Stats.BackTileCount;
@@ -554,20 +537,17 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		{
 			AccumulateTileStats(
 				PlaneInfo.AtlasTileSize,
-				PlaneInfo.AtlasTilePaddingPixels,
 				false);
 			if (PlaneInfo.bHasBackFaceAtlas)
 			{
 				AccumulateTileStats(
 					PlaneInfo.BackAtlasTileSize,
-					PlaneInfo.AtlasTilePaddingPixels,
 					true);
 			}
 		}
-		Stats.PackedTileUtilizationPercent = AtlasPixelCount > 0
-			? 100.0 * static_cast<double>(PackedPaddedTilePixels)
-				/ static_cast<double>(AtlasPixelCount)
-			: 0.0;
+		Stats.PackedTileUtilizationPercent =
+			100.0 * static_cast<double>(PackedTilePixels)
+			/ static_cast<double>(AtlasPixelCount);
 
 		TBitArray<> AtlasCoverage;
 		AtlasCoverage.Init(false, AtlasPixelCount);
@@ -673,7 +653,7 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		CropPolicy.OutputSelection.bNormalAtlas = false;
 		CropPolicy.OutputSelection.bMaterialScalarAverages = false;
 		CropPolicy.DiagnosticName =
-			GetDiagnosticName(Policy) + TEXT(" target-density alpha crop prepass");
+			Policy.DiagnosticName + TEXT(" target-density alpha crop prepass");
 
 		const double TargetPixelsPerCentimeter =
 			Inputs.Settings.TargetTexelsPerMeter
@@ -724,9 +704,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 			PrepassPlane.BackAtlasTileSize = PrepassPlane.bHasBackFaceAtlas
 				? PrepassTileSize
 				: FIntPoint::ZeroValue;
-			PrepassPlane.AtlasTileResolution =
-				FMath::Min(PrepassTileSize.X, PrepassTileSize.Y);
-			PrepassPlane.AtlasTilePaddingPixels = 0;
 
 			TArray<PlaneCover::FPlaneProxyPlaneInfo> PrepassPlaneInfos;
 			PrepassPlaneInfos.Add(MoveTemp(PrepassPlane));
@@ -756,18 +733,15 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 			}
 
 			TArray<PlaneCover::FPlaneProxyTileCrop> PrepassCrops;
-			const int32 PrepassCroppedPlaneCount =
-				Atlas::BuildAlphaAwareTileCrops(
-					PrepassResult.ColorAtlasPixels,
-					PrepassResult.Stats.Width,
-					PrepassResult.Stats.Height,
-					PrepassPlaneInfos,
-					GuardPixels,
-					AlphaThreshold,
-					PrepassCrops);
-			if (PrepassCroppedPlaneCount > 0
-				&& PrepassCrops.Num() == 1
-				&& PrepassCrops[0].bEnabled)
+			Atlas::BuildAlphaAwareTileCrops(
+				PrepassResult.ColorAtlasPixels,
+				PrepassResult.Stats.Width,
+				PrepassResult.Stats.Height,
+				PrepassPlaneInfos,
+				GuardPixels,
+				AlphaThreshold,
+				PrepassCrops);
+			if (PrepassCrops[0].bEnabled)
 			{
 				OutTileCrops[PlaneIndex] = PrepassCrops[0];
 				++OutStats.CroppedPlaneCount;

@@ -15,12 +15,9 @@ void FFoliageBakerBillboardCloudsModule::ShutdownModule()
 
 void FFoliageBakerBillboardCloudsModule::EnsureToolSettings()
 {
-	if (!ToolSettings.IsValid())
-	{
-		FFoliageBakerFeatureTool::EnsureTransientSettings(
-			ToolSettings,
-			FName(TEXT("FoliageBakerBillboardCloudsSettings")));
-	}
+	FFoliageBakerFeatureTool::EnsureTransientSettings(
+		ToolSettings,
+		FName(TEXT("FoliageBakerBillboardCloudsSettings")));
 }
 
 FFoliageBakerProxyFeature FFoliageBakerBillboardCloudsModule::MakeFeature(

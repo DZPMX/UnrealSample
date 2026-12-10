@@ -5,7 +5,6 @@
 #include "UObject/StrongObjectPtr.h"
 
 class SDockTab;
-class SWidget;
 class SWidgetSwitcher;
 class SFoliageBakerDataBakePanel;
 class FSpawnTabArgs;

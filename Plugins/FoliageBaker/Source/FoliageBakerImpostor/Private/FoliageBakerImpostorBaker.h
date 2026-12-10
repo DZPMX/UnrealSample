@@ -1,7 +1,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "FoliageBakerMeshOutput.h"
 #include "UObject/StrongObjectPtr.h"
 
 class UMaterialInstanceConstant;
@@ -15,7 +14,6 @@ struct FFoliageBakerImpostorBakeResult
 {
 	bool bSucceeded = false;
 	TStrongObjectPtr<UStaticMesh> ProxyMesh;
-	int32 SourceMeshLODIndex = INDEX_NONE;
 	TStrongObjectPtr<UTexture2D> BaseColorAlphaMaskTexture;
 	TStrongObjectPtr<UTexture2D> NormalMaskDepthTexture;
 	TStrongObjectPtr<UTexture2D> PRTShadowTexture;

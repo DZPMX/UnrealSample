@@ -1,17 +1,5 @@
 #include "/Engine/Public/Platform.ush"
 
-struct FBvhNode
-{
-	float3 BoundsMin;
-	uint LeftChild;
-	float3 BoundsMax;
-	uint RightChild;
-	uint FirstTriangle;
-	uint TriangleCount;
-	uint Padding0;
-	uint Padding1;
-};
-
 struct FBvhTriangle
 {
 	float3 A;

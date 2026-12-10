@@ -26,8 +26,6 @@ namespace UE::FoliageBaker::PlaneCover
 			double MaxU = 0.0;
 			double MinV = 0.0;
 			double MaxV = 0.0;
-			double MinSignedDistance = 0.0;
-			double MaxSignedDistance = 0.0;
 			double EnvelopeMinU = 0.0;
 			double EnvelopeMaxU = 0.0;
 			double EnvelopeMinV = 0.0;
@@ -41,7 +39,6 @@ namespace UE::FoliageBaker::PlaneCover
 			FIntPoint AtlasTileSize = FIntPoint::ZeroValue;
 			FIntPoint BackAtlasPixelMin = FIntPoint::ZeroValue;
 			FIntPoint BackAtlasTileSize = FIntPoint::ZeroValue;
-			int32 AtlasTilePaddingPixels = 0;
 			bool bHasBackFaceAtlas = false;
 			double PlaneToShadingNormalDot = 1.0;
 			TArray<int32> TriangleIndices;
@@ -69,14 +66,8 @@ namespace UE::FoliageBaker::PlaneCover
 			return A.X * B.X + A.Y * B.Y;
 		}
 
-		bool BuildConvexHull2D(TArray<FVector2D> Points, TArray<FVector2D>& OutHull)
+		void BuildConvexHull2D(TArray<FVector2D> Points, TArray<FVector2D>& OutHull)
 		{
-			OutHull.Reset();
-			if (Points.IsEmpty())
-			{
-				return false;
-			}
-
 			Points.Sort([](const FVector2D& A, const FVector2D& B)
 			{
 				if (!FMath::IsNearlyEqual(A.X, B.X, 1.0e-6))
@@ -101,7 +92,7 @@ namespace UE::FoliageBaker::PlaneCover
 			if (UniquePoints.Num() <= 2)
 			{
 				OutHull = MoveTemp(UniquePoints);
-				return true;
+				return;
 			}
 
 			TArray<FVector2D> Hull;
@@ -126,28 +117,21 @@ namespace UE::FoliageBaker::PlaneCover
 				Hull.Add(Point);
 			}
 
-			if (Hull.Num() > 1)
-			{
-				Hull.Pop(EAllowShrinking::No);
-			}
+			Hull.Pop(EAllowShrinking::No);
 
 			OutHull = MoveTemp(Hull);
-			return !OutHull.IsEmpty();
 		}
 
-		bool ComputeMinimumAreaRectangleAxes2D(const TArray<FVector2D>& Points, FVector2D& OutAxisU, FVector2D& OutAxisV)
+		void ComputeMinimumAreaRectangleAxes2D(const TArray<FVector2D>& Points, FVector2D& OutAxisU, FVector2D& OutAxisV)
 		{
 			TArray<FVector2D> Hull;
-			if (!BuildConvexHull2D(Points, Hull))
-			{
-				return false;
-			}
+			BuildConvexHull2D(Points, Hull);
 
 			OutAxisU = FVector2D(1.0, 0.0);
 			OutAxisV = FVector2D(0.0, 1.0);
 			if (Hull.Num() == 1)
 			{
-				return true;
+				return;
 			}
 
 			double BestArea = TNumericLimits<double>::Max();
@@ -186,8 +170,6 @@ namespace UE::FoliageBaker::PlaneCover
 					OutAxisV = AxisV;
 				}
 			}
-
-			return FMath::IsFinite(BestArea);
 		}
 
 		bool ComputeMinimumAreaPlaneRectangle(
@@ -228,10 +210,7 @@ namespace UE::FoliageBaker::PlaneCover
 
 			FVector2D AxisU2D;
 			FVector2D AxisV2D;
-			if (!ComputeMinimumAreaRectangleAxes2D(ProjectedPoints, AxisU2D, AxisV2D))
-			{
-				return false;
-			}
+			ComputeMinimumAreaRectangleAxes2D(ProjectedPoints, AxisU2D, AxisV2D);
 
 			const FVector OriginalAxisU = InOutAxisU;
 			const FVector OriginalAxisV = InOutAxisV;
@@ -308,26 +287,6 @@ namespace UE::FoliageBaker::PlaneCover
 				&& FMath::IsFinite(OutMaxV);
 		}
 
-		double ComputeSourceBoundsMaxDimension(const TArray<FSourceTriangle>& Triangles)
-		{
-			FBox Bounds(ForceInit);
-			for (const FSourceTriangle& Triangle : Triangles)
-			{
-				for (const FVector& Vertex : Triangle.Vertices)
-				{
-					Bounds += Vertex;
-				}
-			}
-
-			if (!Bounds.IsValid)
-			{
-				return 1.0;
-			}
-
-			const FVector Extent = Bounds.GetSize();
-			return FMath::Max3(Extent.X, Extent.Y, Extent.Z);
-		}
-
 		void SetAtlasUVsFromTile(
 			const FIntPoint& AtlasPixelMin,
 			const FIntPoint& AtlasTileSize,
@@ -336,14 +295,14 @@ namespace UE::FoliageBaker::PlaneCover
 			const EAtlasVConvention AtlasVConvention,
 			FVector2f OutAtlasUVs[4])
 		{
-			const double SafeAtlasWidth = static_cast<double>(FMath::Max(1, AtlasWidth));
-			const double SafeAtlasHeight = static_cast<double>(FMath::Max(1, AtlasHeight));
+			const double AtlasWidthPixels = static_cast<double>(AtlasWidth);
+			const double AtlasHeightPixels = static_cast<double>(AtlasHeight);
 
 
-			const double MinU = (static_cast<double>(AtlasPixelMin.X) + 0.5) / SafeAtlasWidth;
-			const double MinV = (static_cast<double>(AtlasPixelMin.Y) + 0.5) / SafeAtlasHeight;
-			const double MaxU = (static_cast<double>(AtlasPixelMin.X + FMath::Max(1, AtlasTileSize.X)) - 0.5) / SafeAtlasWidth;
-			const double MaxV = (static_cast<double>(AtlasPixelMin.Y + FMath::Max(1, AtlasTileSize.Y)) - 0.5) / SafeAtlasHeight;
+			const double MinU = (static_cast<double>(AtlasPixelMin.X) + 0.5) / AtlasWidthPixels;
+			const double MinV = (static_cast<double>(AtlasPixelMin.Y) + 0.5) / AtlasHeightPixels;
+			const double MaxU = (static_cast<double>(AtlasPixelMin.X + AtlasTileSize.X) - 0.5) / AtlasWidthPixels;
+			const double MaxV = (static_cast<double>(AtlasPixelMin.Y + AtlasTileSize.Y) - 0.5) / AtlasHeightPixels;
 
 			if (AtlasVConvention == EAtlasVConvention::GeometryMinVToTextureMaxV)
 			{
@@ -481,7 +440,7 @@ namespace UE::FoliageBaker::PlaneCover
 			for (int32 RectIndex = 0; RectIndex < PackRects.Num(); ++RectIndex)
 			{
 				const FAtlasPackRect& Rect = PackRects[RectIndex];
-				if (Rect.PitchSize.X <= 0 || Rect.PitchSize.Y <= 0 || Rect.PitchSize.X > AtlasResolution || Rect.PitchSize.Y > AtlasResolution)
+				if (Rect.PitchSize.X > AtlasResolution || Rect.PitchSize.Y > AtlasResolution)
 				{
 					return false;
 				}
@@ -565,10 +524,7 @@ namespace UE::FoliageBaker::PlaneCover
 			const int32 MaximumAtlasResolution = bUseWorldTexelSize
 				? TextureResolution::FloorToSupportedPowerOfTwo(
 					Settings.TextureAtlasResolution)
-				: FMath::Clamp(
-					Settings.TextureAtlasResolution,
-					TextureResolution::MinimumSupportedAtlasResolution,
-					TextureResolution::MaximumSupportedAtlasResolution);
+				: Settings.TextureAtlasResolution;
 
 			TArray<FAtlasPackRect> CandidatePackRects;
 			TArray<FIntPoint> CandidateInteriorMins;
@@ -683,19 +639,10 @@ namespace UE::FoliageBaker::PlaneCover
 		bool PackPreparedProxyPlanesIntoAtlas(
 			TArray<FPreparedProxyPlane>& PreparedPlanes,
 			const FPlaneProxySettings& Settings,
-			const double SourceMaxDimension,
 			int32& OutAtlasWidth,
 			int32& OutAtlasHeight,
-			int32& OutLargestInteriorDimension,
-			int32& OutLargestPadding)
+			int32& OutLargestInteriorDimension)
 		{
-			if (PreparedPlanes.IsEmpty())
-			{
-				return false;
-			}
-
-			(void)SourceMaxDimension;
-
 			double MaxPlaneDimension = 1.0;
 			for (const FPreparedProxyPlane& PreparedPlane : PreparedPlanes)
 			{
@@ -755,26 +702,10 @@ namespace UE::FoliageBaker::PlaneCover
 			OutAtlasWidth = AtlasResolution;
 			OutAtlasHeight = AtlasResolution;
 			OutLargestInteriorDimension = 0;
-			OutLargestPadding = 0;
-
-			for (FPreparedProxyPlane& PreparedPlane : PreparedPlanes)
-			{
-				PreparedPlane.AtlasPixelMin = FIntPoint::ZeroValue;
-				PreparedPlane.BackAtlasPixelMin = FIntPoint::ZeroValue;
-				PreparedPlane.AtlasTileSize = FIntPoint::ZeroValue;
-				PreparedPlane.BackAtlasTileSize = FIntPoint::ZeroValue;
-				PreparedPlane.AtlasTilePaddingPixels = 0;
-				PreparedPlane.bHasBackFaceAtlas = false;
-			}
 
 			for (int32 RectIndex = 0; RectIndex < BestPackRects.Num(); ++RectIndex)
 			{
 				const FAtlasPackRect& PackRect = BestPackRects[RectIndex];
-				if (!PreparedPlanes.IsValidIndex(PackRect.PlaneIndex))
-				{
-					continue;
-				}
-
 				FPreparedProxyPlane& PreparedPlane = PreparedPlanes[PackRect.PlaneIndex];
 				if (PackRect.bBackFace)
 				{
@@ -805,7 +736,6 @@ namespace UE::FoliageBaker::PlaneCover
 				}
 
 				OutLargestInteriorDimension = FMath::Max(OutLargestInteriorDimension, FMath::Max(PreparedPlane.AtlasTileSize.X, PreparedPlane.AtlasTileSize.Y));
-				OutLargestPadding = FMath::Max(OutLargestPadding, PreparedPlane.AtlasTilePaddingPixels);
 			}
 
 			return true;
@@ -825,14 +755,8 @@ namespace UE::FoliageBaker::PlaneCover
 			const FPlaneProxySettings& Settings,
 			int32& OutAtlasWidth,
 			int32& OutAtlasHeight,
-			int32& OutLargestInteriorDimension,
-			int32& OutLargestPadding)
+			int32& OutLargestInteriorDimension)
 		{
-			if (PlaneInfos.IsEmpty())
-			{
-				return false;
-			}
-
 			double MaxPlaneDimension = 1.0;
 			for (const FPlaneProxyPlaneInfo& PlaneInfo : PlaneInfos)
 			{
@@ -892,7 +816,6 @@ namespace UE::FoliageBaker::PlaneCover
 			OutAtlasWidth = AtlasResolution;
 			OutAtlasHeight = AtlasResolution;
 			OutLargestInteriorDimension = 0;
-			OutLargestPadding = 0;
 
 			for (FPlaneProxyPlaneInfo& PlaneInfo : PlaneInfos)
 			{
@@ -900,18 +823,11 @@ namespace UE::FoliageBaker::PlaneCover
 				PlaneInfo.BackAtlasPixelMin = FIntPoint::ZeroValue;
 				PlaneInfo.AtlasTileSize = FIntPoint::ZeroValue;
 				PlaneInfo.BackAtlasTileSize = FIntPoint::ZeroValue;
-				PlaneInfo.AtlasTileResolution = 0;
-				PlaneInfo.AtlasTilePaddingPixels = 0;
 			}
 
 			for (int32 RectIndex = 0; RectIndex < BestPackRects.Num(); ++RectIndex)
 			{
 				const FAtlasPackRect& PackRect = BestPackRects[RectIndex];
-				if (!PlaneInfos.IsValidIndex(PackRect.PlaneIndex))
-				{
-					continue;
-				}
-
 				FPlaneProxyPlaneInfo& PlaneInfo = PlaneInfos[PackRect.PlaneIndex];
 				if (PackRect.bBackFace)
 				{
@@ -940,9 +856,7 @@ namespace UE::FoliageBaker::PlaneCover
 					}
 				}
 
-				PlaneInfo.AtlasTileResolution = FMath::Min(PlaneInfo.AtlasTileSize.X, PlaneInfo.AtlasTileSize.Y);
 				OutLargestInteriorDimension = FMath::Max(OutLargestInteriorDimension, FMath::Max(PlaneInfo.AtlasTileSize.X, PlaneInfo.AtlasTileSize.Y));
-				OutLargestPadding = FMath::Max(OutLargestPadding, PlaneInfo.AtlasTilePaddingPixels);
 			}
 
 			return true;
@@ -953,8 +867,7 @@ namespace UE::FoliageBaker::PlaneCover
 			const FPlaneProxySettings& Settings,
 			int32& OutAtlasWidth,
 			int32& OutAtlasHeight,
-			int32& OutLargestInteriorDimension,
-			int32& OutLargestPadding)
+			int32& OutLargestInteriorDimension)
 		{
 			if (PlaneInfos.Num() != 2
 				|| PlaneInfos[0].bHasBackFaceAtlas
@@ -971,10 +884,7 @@ namespace UE::FoliageBaker::PlaneCover
 			const int32 MaximumAtlasResolution = bUseWorldTexelSize
 				? TextureResolution::FloorToSupportedPowerOfTwo(
 					Settings.TextureAtlasResolution)
-				: FMath::Clamp(
-					Settings.TextureAtlasResolution,
-					TextureResolution::MinimumSupportedAtlasResolution,
-					TextureResolution::MaximumSupportedAtlasResolution);
+				: Settings.TextureAtlasResolution;
 
 			int32 AtlasResolution = MaximumAtlasResolution;
 			int32 TileWidth = 0;
@@ -1026,7 +936,6 @@ namespace UE::FoliageBaker::PlaneCover
 			OutAtlasWidth = AtlasResolution;
 			OutAtlasHeight = AtlasResolution;
 			OutLargestInteriorDimension = FMath::Max(TileWidth, TileHeight);
-			OutLargestPadding = 0;
 			for (int32 PlaneIndex = 0; PlaneIndex < PlaneInfos.Num(); ++PlaneIndex)
 			{
 				FPlaneProxyPlaneInfo& PlaneInfo = PlaneInfos[PlaneIndex];
@@ -1036,8 +945,6 @@ namespace UE::FoliageBaker::PlaneCover
 				PlaneInfo.AtlasTileSize = FIntPoint(TileWidth, TileHeight);
 				PlaneInfo.BackAtlasPixelMin = FIntPoint::ZeroValue;
 				PlaneInfo.BackAtlasTileSize = FIntPoint::ZeroValue;
-				PlaneInfo.AtlasTileResolution = FMath::Min(TileWidth, TileHeight);
-				PlaneInfo.AtlasTilePaddingPixels = 0;
 				SetAtlasUVsFromTile(
 					PlaneInfo.AtlasPixelMin,
 					PlaneInfo.AtlasTileSize,
@@ -1179,11 +1086,10 @@ namespace UE::FoliageBaker::PlaneCover
 			double& OutMinSignedDistance,
 			double& OutMaxSignedDistance)
 		{
-			const double Scale = FMath::Clamp(EnvelopeScale, 0.0, 1.0);
-			auto ScaleRange = [Scale](const double MinValue, const double MaxValue, double& OutMinValue, double& OutMaxValue)
+			auto ScaleRange = [EnvelopeScale](const double MinValue, const double MaxValue, double& OutMinValue, double& OutMaxValue)
 			{
 				const double Center = (MinValue + MaxValue) * 0.5;
-				const double HalfExtent = FMath::Max(0.0, (MaxValue - MinValue) * 0.5 * Scale);
+				const double HalfExtent = FMath::Max(0.0, (MaxValue - MinValue) * 0.5 * EnvelopeScale);
 				OutMinValue = Center - HalfExtent;
 				OutMaxValue = Center + HalfExtent;
 			};
@@ -1278,10 +1184,6 @@ namespace UE::FoliageBaker::PlaneCover
 			const TArray<FVector>& ClippedPolygon)
 		{
 			if (PrimaryTriangleIndices.Contains(TriangleIndex))
-			{
-				return;
-			}
-			if (ClippedPolygon.Num() < 3)
 			{
 				return;
 			}
@@ -1464,12 +1366,6 @@ namespace UE::FoliageBaker::PlaneCover
 			TArray<FSourceTriangle>& OutTriangles)
 		{
 			OutTriangles.Reset();
-			if (!StaticMesh.GetRenderData()
-				|| !StaticMesh.GetRenderData()->LODResources.IsValidIndex(LODIndex))
-			{
-				return false;
-			}
-
 			const FStaticMeshLODResources& LODResources =
 				StaticMesh.GetRenderData()->LODResources[LODIndex];
 			const FPositionVertexBuffer& PositionBuffer = LODResources.VertexBuffers.PositionVertexBuffer;
@@ -2022,8 +1918,6 @@ namespace UE::FoliageBaker::PlaneCover
 			MaxU += Padding;
 			MinV -= Padding;
 			MaxV += Padding;
-			MinSignedDistance -= Padding;
-			MaxSignedDistance += Padding;
 
 			const FVector PlaneOrigin = OrientedNormal * OrientedRho;
 			FVector FrontCorners[4];
@@ -2044,8 +1938,6 @@ namespace UE::FoliageBaker::PlaneCover
 			PreparedPlane.MaxU = MaxU;
 			PreparedPlane.MinV = MinV;
 			PreparedPlane.MaxV = MaxV;
-			PreparedPlane.MinSignedDistance = MinSignedDistance;
-			PreparedPlane.MaxSignedDistance = MaxSignedDistance;
 			PreparedPlane.EnvelopeMinU = EnvelopeMinU;
 			PreparedPlane.EnvelopeMaxU = EnvelopeMaxU;
 			PreparedPlane.EnvelopeMinV = EnvelopeMinV;
@@ -2068,15 +1960,12 @@ namespace UE::FoliageBaker::PlaneCover
 
 		ApplyPlaneProxyEnvelopeCrackReduction(Triangles, Settings, PreparedPlanes);
 
-		const double SourceMaxDimension = ComputeSourceBoundsMaxDimension(Triangles);
 		if (!PackPreparedProxyPlanesIntoAtlas(
 			PreparedPlanes,
 			Settings,
-			SourceMaxDimension,
 			OutStats.AtlasWidth,
 			OutStats.AtlasHeight,
-			OutStats.AtlasTileResolution,
-			OutStats.AtlasTilePaddingPixels))
+			OutStats.AtlasTileResolution))
 		{
 			OutError = TEXT("Could not pack billboard textures into the configured atlas resolution.");
 			return false;
@@ -2118,21 +2007,10 @@ namespace UE::FoliageBaker::PlaneCover
 			PlaneInfo.MaxU = PreparedPlane.MaxU;
 			PlaneInfo.MinV = PreparedPlane.MinV;
 			PlaneInfo.MaxV = PreparedPlane.MaxV;
-			PlaneInfo.MinSignedDistance = PreparedPlane.MinSignedDistance;
-			PlaneInfo.MaxSignedDistance = PreparedPlane.MaxSignedDistance;
-			PlaneInfo.EnvelopeMinU = PreparedPlane.EnvelopeMinU;
-			PlaneInfo.EnvelopeMaxU = PreparedPlane.EnvelopeMaxU;
-			PlaneInfo.EnvelopeMinV = PreparedPlane.EnvelopeMinV;
-			PlaneInfo.EnvelopeMaxV = PreparedPlane.EnvelopeMaxV;
-			PlaneInfo.EnvelopeMinSignedDistance = PreparedPlane.EnvelopeMinSignedDistance;
-			PlaneInfo.EnvelopeMaxSignedDistance = PreparedPlane.EnvelopeMaxSignedDistance;
 			PlaneInfo.AtlasPixelMin = PreparedPlane.AtlasPixelMin;
 			PlaneInfo.AtlasTileSize = PreparedPlane.AtlasTileSize;
 			PlaneInfo.BackAtlasPixelMin = PreparedPlane.BackAtlasPixelMin;
 			PlaneInfo.BackAtlasTileSize = PreparedPlane.BackAtlasTileSize;
-			PlaneInfo.AtlasTileResolution =
-				FMath::Min(PreparedPlane.AtlasTileSize.X, PreparedPlane.AtlasTileSize.Y);
-			PlaneInfo.AtlasTilePaddingPixels = PreparedPlane.AtlasTilePaddingPixels;
 			PlaneInfo.bHasBackFaceAtlas = PreparedPlane.bHasBackFaceAtlas;
 			PlaneInfo.TriangleIndices = PreparedPlane.TriangleIndices;
 			PlaneInfo.CrackReductionProjections = PreparedPlane.CrackReductionProjections;
@@ -2282,11 +2160,6 @@ namespace UE::FoliageBaker::PlaneCover
 		FString& OutError)
 	{
 		OutError.Reset();
-		if (PlaneInfos.IsEmpty())
-		{
-			OutError = TEXT("No proxy planes are available for shared bounds.");
-			return false;
-		}
 
 		double SharedMinU = TNumericLimits<double>::Max();
 		double SharedMaxU = -TNumericLimits<double>::Max();
@@ -2331,8 +2204,7 @@ namespace UE::FoliageBaker::PlaneCover
 			Settings,
 			InOutStats.AtlasWidth,
 			InOutStats.AtlasHeight,
-			InOutStats.AtlasTileResolution,
-			InOutStats.AtlasTilePaddingPixels))
+			InOutStats.AtlasTileResolution))
 		{
 			OutError = TEXT("Could not pack shared billboard texture tiles into the configured atlas resolution.");
 			return false;
@@ -2355,16 +2227,6 @@ namespace UE::FoliageBaker::PlaneCover
 		FString& OutError)
 	{
 		OutError.Reset();
-		if (PlaneInfos.IsEmpty())
-		{
-			OutError = TEXT("No proxy planes are available for grouped bounds.");
-			return false;
-		}
-		if (PlaneGroupIndices.Num() != PlaneInfos.Num())
-		{
-			OutError = TEXT("Proxy-plane group count does not match proxy plane count.");
-			return false;
-		}
 
 		struct FGroupedBounds
 		{
@@ -2377,14 +2239,8 @@ namespace UE::FoliageBaker::PlaneCover
 		TMap<int32, FGroupedBounds> BoundsByGroup;
 		for (int32 PlaneIndex = 0; PlaneIndex < PlaneInfos.Num(); ++PlaneIndex)
 		{
-			const int32 GroupIndex = PlaneGroupIndices[PlaneIndex];
-			if (GroupIndex < 0)
-			{
-				OutError = TEXT("Proxy-plane group indices must be non-negative.");
-				return false;
-			}
 			const FPlaneProxyPlaneInfo& PlaneInfo = PlaneInfos[PlaneIndex];
-			FGroupedBounds& Bounds = BoundsByGroup.FindOrAdd(GroupIndex);
+			FGroupedBounds& Bounds = BoundsByGroup.FindOrAdd(PlaneGroupIndices[PlaneIndex]);
 			Bounds.MinU = FMath::Min(Bounds.MinU, PlaneInfo.MinU);
 			Bounds.MaxU = FMath::Max(Bounds.MaxU, PlaneInfo.MaxU);
 			Bounds.MinV = FMath::Min(Bounds.MinV, PlaneInfo.MinV);
@@ -2424,8 +2280,7 @@ namespace UE::FoliageBaker::PlaneCover
 			Settings,
 			InOutStats.AtlasWidth,
 			InOutStats.AtlasHeight,
-			InOutStats.AtlasTileResolution,
-			InOutStats.AtlasTilePaddingPixels))
+			InOutStats.AtlasTileResolution))
 		{
 			OutError = TEXT("Could not pack grouped billboard texture tiles into the configured atlas resolution.");
 			return false;
@@ -2449,16 +2304,6 @@ namespace UE::FoliageBaker::PlaneCover
 		const bool bUseSharedTwoPlaneLayout)
 	{
 		OutError.Reset();
-		if (PlaneInfos.IsEmpty())
-		{
-			OutError = TEXT("No proxy planes are available for alpha-aware tile crop.");
-			return false;
-		}
-		if (TileCrops.Num() != PlaneInfos.Num())
-		{
-			OutError = TEXT("Alpha-aware tile crop count does not match proxy plane count.");
-			return false;
-		}
 
 		bool bAppliedAnyCrop = false;
 		for (int32 PlaneIndex = 0; PlaneIndex < PlaneInfos.Num(); ++PlaneIndex)
@@ -2507,15 +2352,13 @@ namespace UE::FoliageBaker::PlaneCover
 				Settings,
 				InOutStats.AtlasWidth,
 				InOutStats.AtlasHeight,
-				InOutStats.AtlasTileResolution,
-				InOutStats.AtlasTilePaddingPixels)
+				InOutStats.AtlasTileResolution)
 			: PackPlaneInfosIntoAtlas(
 				PlaneInfos,
 				Settings,
 				InOutStats.AtlasWidth,
 				InOutStats.AtlasHeight,
-				InOutStats.AtlasTileResolution,
-				InOutStats.AtlasTilePaddingPixels);
+				InOutStats.AtlasTileResolution);
 		if (!bPacked)
 		{
 			OutError = TEXT("Could not repack alpha-cropped billboard texture tiles into the configured atlas resolution.");

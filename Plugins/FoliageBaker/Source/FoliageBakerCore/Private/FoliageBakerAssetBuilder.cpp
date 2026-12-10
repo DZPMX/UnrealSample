@@ -18,7 +18,6 @@
 #include "Materials/MaterialParameters.h"
 #include "MeshDescription.h"
 #include "Misc/PackageName.h"
-#include "Modules/ModuleManager.h"
 #include "ObjectTools.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshAttributes.h"
@@ -26,9 +25,6 @@
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "UObject/MetaData.h"
 #include "UObject/UObjectGlobals.h"
-#include "UObject/UnrealType.h"
-
-DEFINE_LOG_CATEGORY_STATIC(LogFoliageBakerAssetBuilder, Log, All);
 
 namespace
 {
@@ -362,8 +358,7 @@ namespace
 		for (const TObjectPtr<UMaterialInterface>& Material : Materials)
 		{
 			FString MaterialFolder;
-			if (Material
-				&& TryGetAssetPackageFolder(*Material, MaterialFolder)
+			if (TryGetAssetPackageFolder(*Material, MaterialFolder)
 				&& GetPackageRoot(MaterialFolder) == SourcePackageRoot)
 			{
 				MaterialFolders.AddUnique(MaterialFolder);
@@ -469,7 +464,7 @@ namespace
 		}
 	}
 
-	bool RestoreSnapshotProperties(UObject& Backup, UObject& Original)
+	void RestoreSnapshotProperties(UObject& Backup, UObject& Original)
 	{
 		UEngine::FCopyPropertiesForUnrelatedObjectsParams RestoreParams;
 		RestoreParams.bDoDelta = false;
@@ -503,7 +498,7 @@ namespace
 				RestoreParams);
 			OriginalEditorOnlyData->StaticParameters =
 				BackupEditorOnlyData->StaticParameters;
-			return true;
+			return;
 		}
 #endif
 
@@ -511,7 +506,6 @@ namespace
 			&Backup,
 			&Original,
 			RestoreParams);
-		return true;
 	}
 
 	void PrepareMeshDescriptionMaterialSlotNames(
@@ -559,26 +553,23 @@ namespace
 		StaticMaterial.ImportedMaterialSlotName = MaterialSlotName;
 	}
 
-	int32 EnsureNamedMaterialSlot(
+	void EnsureNamedMaterialSlot(
 		UStaticMesh& StaticMesh,
 		const TObjectPtr<UMaterialInterface> MaterialInterface,
-		const FName RequestedSlotName)
+		const FName MaterialSlotName)
 	{
 		UMaterialInterface& Material = MaterialInterface
 			? *MaterialInterface
 			: *UMaterial::GetDefaultMaterial(MD_Surface);
-		const FName MaterialSlotName = RequestedSlotName.IsNone()
-			? Material.GetFName()
-			: RequestedSlotName;
 		TArray<FStaticMaterial>& StaticMaterials = StaticMesh.GetStaticMaterials();
 		const int32 MaterialIndex = FindMaterialSlotIndex(StaticMaterials, MaterialSlotName);
 		if (MaterialIndex != INDEX_NONE)
 		{
 			AssignMaterialSlot(StaticMaterials[MaterialIndex], Material, MaterialSlotName);
-			return MaterialIndex;
+			return;
 		}
 
-		return StaticMaterials.Add(
+		StaticMaterials.Add(
 			FStaticMaterial(&Material, MaterialSlotName, MaterialSlotName));
 	}
 
@@ -771,11 +762,6 @@ namespace
 		const bool bRecomputeTangents,
 		const int32 BaseLODModel)
 	{
-		if (!StaticMesh.IsSourceModelValid(LODIndex))
-		{
-			return;
-		}
-
 		FStaticMeshSourceModel& SourceModel = StaticMesh.GetSourceModel(LODIndex);
 		const float ExistingScreenSize = SourceModel.ScreenSize.Default;
 		SourceModel.BuildSettings.bRecomputeNormals = bRecomputeNormals;
@@ -804,14 +790,10 @@ namespace
 		{
 			SourceModel.ScreenSize.Default = 1.0f;
 		}
-		else if (StaticMesh.IsSourceModelValid(LODIndex - 1))
+		else
 		{
 			const float PreviousScreenSize = StaticMesh.GetSourceModel(LODIndex - 1).ScreenSize.Default;
 			SourceModel.ScreenSize.Default = FMath::Clamp(PreviousScreenSize * 0.5f, 0.01f, 0.99f);
-		}
-		else
-		{
-			SourceModel.ScreenSize.Default = 0.01f;
 		}
 	}
 
@@ -825,42 +807,16 @@ namespace
 		{
 			StaticMesh.SetLightMapCoordinateIndex(0);
 		}
-		const int32 ClampedDesiredChannelCount = FMath::Clamp(DesiredChannelCount, 1, 8);
 
-		if (StaticMesh.IsSourceModelValid(LODIndex))
+		FMeshDescription& MeshDescription =
+			*StaticMesh.GetMeshDescription(LODIndex);
+		TVertexInstanceAttributesRef<FVector2f> VertexInstanceUVs =
+			FStaticMeshAttributes(MeshDescription)
+				.GetVertexInstanceUVs();
+		if (VertexInstanceUVs.GetNumChannels() != DesiredChannelCount)
 		{
-			FStaticMeshSourceModel& SourceModel = StaticMesh.GetSourceModel(LODIndex);
-			SourceModel.BuildSettings.bGenerateLightmapUVs = false;
-			SourceModel.BuildSettings.SrcLightmapIndex = 0;
-			SourceModel.BuildSettings.DstLightmapIndex = 0;
-			SourceModel.BuildSettings.bUseFullPrecisionUVs = true;
-		}
-
-		if (StaticMesh.IsMeshDescriptionValid(LODIndex))
-		{
-			FMeshDescription& MeshDescription =
-				*StaticMesh.GetMeshDescription(LODIndex);
-			TVertexInstanceAttributesRef<FVector2f> VertexInstanceUVs =
-				FStaticMeshAttributes(MeshDescription)
-					.GetVertexInstanceUVs();
-			if (VertexInstanceUVs.GetNumChannels() != ClampedDesiredChannelCount)
-			{
-				VertexInstanceUVs.SetNumChannels(ClampedDesiredChannelCount);
-				StaticMesh.CommitMeshDescription(LODIndex);
-			}
-		}
-
-		for (int32 Guard = 0; Guard < 8 && StaticMesh.GetNumUVChannels(LODIndex) > ClampedDesiredChannelCount; ++Guard)
-		{
-			if (!StaticMesh.RemoveUVChannel(LODIndex, ClampedDesiredChannelCount))
-			{
-				break;
-			}
-		}
-
-		if (bSetGlobalLightMapCoordinateIndex)
-		{
-			StaticMesh.SetLightMapCoordinateIndex(0);
+			VertexInstanceUVs.SetNumChannels(DesiredChannelCount);
+			StaticMesh.CommitMeshDescription(LODIndex);
 		}
 	}
 
@@ -1016,8 +972,7 @@ namespace
 		const double L1Norm = FMath::Abs(Normal.X)
 			+ FMath::Abs(Normal.Y)
 			+ FMath::Abs(Normal.Z);
-		const FVector Projected =
-			Normal / FMath::Max(L1Norm, UE_DOUBLE_SMALL_NUMBER);
+		const FVector Projected = Normal / L1Norm;
 		FVector2D Octahedral(Projected.X, Projected.Y);
 		if (Projected.Z < 0.0)
 		{
@@ -1028,14 +983,8 @@ namespace
 				* (Octahedral.Y >= 0.0 ? 1.0 : -1.0);
 		}
 		return FIntPoint(
-			FMath::Clamp(
-				FMath::RoundToInt((Octahedral.X * 0.5 + 0.5) * 255.0),
-				0,
-				255),
-			FMath::Clamp(
-				FMath::RoundToInt((Octahedral.Y * 0.5 + 0.5) * 255.0),
-				0,
-				255));
+			FMath::RoundToInt((Octahedral.X * 0.5 + 0.5) * 255.0),
+			FMath::RoundToInt((Octahedral.Y * 0.5 + 0.5) * 255.0));
 	}
 
 	void GenerateOctaNormalMaskDepthMip(
@@ -1046,42 +995,20 @@ namespace
 		const int32 DestinationWidth,
 		const int32 DestinationHeight)
 	{
-		if (SourcePixels.IsEmpty()
-			|| DestinationPixels.IsEmpty()
-			|| SourceWidth <= 0
-			|| SourceHeight <= 0
-			|| DestinationWidth <= 0
-			|| DestinationHeight <= 0)
-		{
-			return;
-		}
-
 		constexpr uint8 TrunkMaskThreshold = 64;
 		constexpr uint8 LeafMaskThreshold = 192;
 		for (int32 DestinationY = 0; DestinationY < DestinationHeight; ++DestinationY)
 		{
-			const int32 SourceMinY = FMath::Clamp(
-				DestinationY * SourceHeight / DestinationHeight,
-				0,
-				SourceHeight - 1);
-			const int32 SourceMaxY = FMath::Clamp(
-				FMath::DivideAndRoundUp(
-					(DestinationY + 1) * SourceHeight,
-					DestinationHeight),
-				SourceMinY + 1,
-				SourceHeight);
+			const int32 SourceMinY = DestinationY * SourceHeight / DestinationHeight;
+			const int32 SourceMaxY = FMath::DivideAndRoundUp(
+				(DestinationY + 1) * SourceHeight,
+				DestinationHeight);
 			for (int32 DestinationX = 0; DestinationX < DestinationWidth; ++DestinationX)
 			{
-				const int32 SourceMinX = FMath::Clamp(
-					DestinationX * SourceWidth / DestinationWidth,
-					0,
-					SourceWidth - 1);
-				const int32 SourceMaxX = FMath::Clamp(
-					FMath::DivideAndRoundUp(
-						(DestinationX + 1) * SourceWidth,
-						DestinationWidth),
-					SourceMinX + 1,
-					SourceWidth);
+				const int32 SourceMinX = DestinationX * SourceWidth / DestinationWidth;
+				const int32 SourceMaxX = FMath::DivideAndRoundUp(
+					(DestinationX + 1) * SourceWidth,
+					DestinationWidth);
 
 				FVector NormalSum = FVector::ZeroVector;
 				int32 TrunkSampleCount = 0;
@@ -1129,16 +1056,6 @@ namespace
 		const int32 DestinationHeight,
 		const float CoverageThreshold)
 	{
-		if (SourceAlphaValues.IsEmpty()
-			|| DestinationPixels.IsEmpty()
-			|| SourceWidth <= 0
-			|| SourceHeight <= 0
-			|| DestinationWidth <= 0
-			|| DestinationHeight <= 0)
-		{
-			return;
-		}
-
 		const double SafeCoverageThreshold = FMath::Clamp(
 			static_cast<double>(CoverageThreshold),
 			0.01,
@@ -1147,29 +1064,17 @@ namespace
 
 		for (int32 DestinationY = 0; DestinationY < DestinationHeight; ++DestinationY)
 		{
-			const int32 SourceMinY = FMath::Clamp(
-				DestinationY * SourceHeight / DestinationHeight,
-				0,
-				SourceHeight - 1);
-			const int32 SourceMaxY = FMath::Clamp(
-				FMath::DivideAndRoundUp(
-					(DestinationY + 1) * SourceHeight,
-					DestinationHeight),
-				SourceMinY + 1,
-				SourceHeight);
+			const int32 SourceMinY = DestinationY * SourceHeight / DestinationHeight;
+			const int32 SourceMaxY = FMath::DivideAndRoundUp(
+				(DestinationY + 1) * SourceHeight,
+				DestinationHeight);
 
 			for (int32 DestinationX = 0; DestinationX < DestinationWidth; ++DestinationX)
 			{
-				const int32 SourceMinX = FMath::Clamp(
-					DestinationX * SourceWidth / DestinationWidth,
-					0,
-					SourceWidth - 1);
-				const int32 SourceMaxX = FMath::Clamp(
-					FMath::DivideAndRoundUp(
-						(DestinationX + 1) * SourceWidth,
-						DestinationWidth),
-					SourceMinX + 1,
-					SourceWidth);
+				const int32 SourceMinX = DestinationX * SourceWidth / DestinationWidth;
+				const int32 SourceMaxX = FMath::DivideAndRoundUp(
+					(DestinationX + 1) * SourceWidth,
+					DestinationWidth);
 
 				int32 CoveredSampleCount = 0;
 				for (int32 SourceY = SourceMinY; SourceY < SourceMaxY; ++SourceY)
@@ -1187,9 +1092,8 @@ namespace
 
 				const int32 SampleCount =
 					(SourceMaxX - SourceMinX) * (SourceMaxY - SourceMinY);
-				const double Coverage = SampleCount > 0
-					? static_cast<double>(CoveredSampleCount) / static_cast<double>(SampleCount)
-					: 0.0;
+				const double Coverage =
+					static_cast<double>(CoveredSampleCount) / static_cast<double>(SampleCount);
 				FColor& DestinationPixel =
 					DestinationPixels[DestinationY * DestinationWidth + DestinationX];
 				if (Coverage < SafeCoverageThreshold)
@@ -1210,14 +1114,6 @@ namespace
 		const TArray<FColor>& Pixels,
 		FString& OutError)
 	{
-		if (Params.Width <= 0
-			|| Params.Height <= 0
-			|| Pixels.Num() != Params.Width * Params.Height)
-		{
-			OutError = TEXT("The atlas pixel count does not match the requested texture dimensions.");
-			return false;
-		}
-
 		TArray<FIntRect> TileRects;
 		TileRects.Reserve(Params.MipTileRects.Num());
 		for (const FIntRect& RawTileRect : Params.MipTileRects)
@@ -1269,11 +1165,6 @@ namespace
 			Params.Height,
 			TSF_BGRA8);
 		const int32 NumMips = Texture.Source.GetNumMips();
-		if (NumMips <= 0)
-		{
-			OutError = TEXT("Could not allocate the texture source mip chain.");
-			return false;
-		}
 
 		TArray<TArray<uint8>> MipZeroTileAlpha;
 		if (AlphaMaskMipCoverageThreshold > 0.0f)
@@ -1440,7 +1331,6 @@ namespace
 						X * MipScale + MipScale / 2);
 					const int32 TileIndex = static_cast<int32>(
 						TileOwners[BaseY * Params.Width + BaseX]);
-					check(TileRects.IsValidIndex(TileIndex));
 
 					const FIntRect& TileRect = TileRects[TileIndex];
 					const int32 TileSourceX = FMath::Clamp(
@@ -1470,16 +1360,14 @@ namespace
 							static_cast<int32>(TileMip.SizeX);
 						const int32 TileMipHeight =
 							static_cast<int32>(TileMip.SizeY);
-						const int32 TileMipX = FMath::Min(
-							TileMipWidth - 1,
+						const int32 TileMipX =
 							(TileSourceX - TileRect.Min.X)
 								* TileMipWidth
-								/ TileRect.Width());
-						const int32 TileMipY = FMath::Min(
-							TileMipHeight - 1,
+								/ TileRect.Width();
+						const int32 TileMipY =
 							(TileSourceY - TileRect.Min.Y)
 								* TileMipHeight
-								/ TileRect.Height());
+								/ TileRect.Height();
 						TileColor =
 							TileMipData[
 								TileMipY * TileMipWidth
@@ -1538,8 +1426,10 @@ namespace
 			}
 			OutLODIndex = Params.RequestedReplaceLODIndex;
 		}
-		else if (Params.OutputMode == EFoliageBakerMeshAssetOutputMode::AddToSourceMeshLOD)
+		else
 		{
+			// AddToSourceMeshLOD: callers resolve a source-mesh LOD target only
+			// for the two source-mesh output modes.
 			if (!Params.RebuildLODMetadataKey.IsNone())
 			{
 				// Rebake into the LOD this feature generated before, but only
@@ -1574,11 +1464,6 @@ namespace
 					return false;
 				}
 			}
-		}
-		else
-		{
-			OutError = TEXT("A source-mesh LOD output mode is required.");
-			return false;
 		}
 
 		if (OutLODIndex <= Params.SourceLODIndex)
@@ -1746,14 +1631,12 @@ void FFoliageBakerAssetTransaction::Rollback()
 		}
 
 		Snapshot.Original->PreEditChange(nullptr);
-		if (RestoreSnapshotProperties(
-				*Snapshot.Backup,
-				*Snapshot.Original))
-		{
-			Snapshot.Original->ClearFlags(ManagedAssetFlags);
-			Snapshot.Original->SetFlags(
-				Snapshot.ObjectFlags & ManagedAssetFlags);
-		}
+		RestoreSnapshotProperties(
+			*Snapshot.Backup,
+			*Snapshot.Original);
+		Snapshot.Original->ClearFlags(ManagedAssetFlags);
+		Snapshot.Original->SetFlags(
+			Snapshot.ObjectFlags & ManagedAssetFlags);
 		Snapshot.Original->PostEditChange();
 	}
 
@@ -1900,8 +1783,7 @@ bool FFoliageBakerAssetBuilder::BuildGeneratedAssetPath(
 	const FString BaseAssetName = OutAssetPath.BuildAssetName();
 	const FString BasePackageName = OutAssetPath.BuildPackageName();
 	FText InvalidNameReason;
-	if (BaseAssetName.IsEmpty()
-		|| !FName(*BaseAssetName).IsValidObjectName(InvalidNameReason)
+	if (!FName(*BaseAssetName).IsValidObjectName(InvalidNameReason)
 		|| !FPackageName::IsValidLongPackageName(BasePackageName, false, &InvalidNameReason))
 	{
 		OutError = FString::Printf(
@@ -1930,8 +1812,7 @@ bool FFoliageBakerAssetBuilder::BuildGeneratedStaticMeshAssetPath(
 	const FString BaseAssetName = OutAssetPath.BuildAssetName();
 	const FString BasePackageName = OutAssetPath.BuildPackageName();
 	FText InvalidNameReason;
-	if (BaseAssetName.IsEmpty()
-		|| !FName(*BaseAssetName).IsValidObjectName(InvalidNameReason)
+	if (!FName(*BaseAssetName).IsValidObjectName(InvalidNameReason)
 		|| !FPackageName::IsValidLongPackageName(
 			BasePackageName,
 			false,
@@ -2652,7 +2533,7 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	auto ReopenSourceMeshEditor =
 		[AssetEditorSubsystem, bStaticMeshWasEdited, &SourceStaticMesh]()
 	{
-		if (bStaticMeshWasEdited && AssetEditorSubsystem)
+		if (bStaticMeshWasEdited)
 		{
 			AssetEditorSubsystem->OpenEditorForAsset(&SourceStaticMesh);
 		}
@@ -2723,16 +2604,13 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 		Params.BaseLODModel);
 	KeepOnlyUVChannels(SourceStaticMesh, OutLODIndex, Params.DesiredUVChannelCount, false);
 
-	if (SourceStaticMesh.IsMeshDescriptionValid(OutLODIndex))
-	{
-		const FMeshDescription& InstalledMeshDescription =
-			*SourceStaticMesh.GetMeshDescription(OutLODIndex);
-		ConfigureSectionMaterialsFromMeshDescription(
-			SourceStaticMesh,
-			OutLODIndex,
-			InstalledMeshDescription,
-			MaterialIndex);
-	}
+	const FMeshDescription& InstalledMeshDescription =
+		*SourceStaticMesh.GetMeshDescription(OutLODIndex);
+	ConfigureSectionMaterialsFromMeshDescription(
+		SourceStaticMesh,
+		OutLODIndex,
+		InstalledMeshDescription,
+		MaterialIndex);
 	if (bOverwritingLOD)
 	{
 		// Remove only slots owned exclusively by the old target LOD.

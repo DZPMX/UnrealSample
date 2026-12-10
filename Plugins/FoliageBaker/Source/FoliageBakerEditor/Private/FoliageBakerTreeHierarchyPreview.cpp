@@ -222,7 +222,6 @@ public:
 			StaticCastSharedRef<SEditorViewport>(InViewport))
 		, PreviewMeshComponent(NewObject<UStaticMeshComponent>())
 	{
-		check(PreviewMeshComponent.IsValid());
 		PreviewMeshComponent->SetCastShadow(false);
 		PreviewMeshComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		PreviewMeshComponent->SetMobility(EComponentMobility::Movable);
@@ -247,8 +246,7 @@ public:
 	}
 
 	void SetPreviewData(
-		TSharedPtr<const FFoliageBakerTreeHierarchyPreviewData> InPreviewData,
-		const bool bFrameCamera)
+		TSharedPtr<const FFoliageBakerTreeHierarchyPreviewData> InPreviewData)
 	{
 		PreviewData = MoveTemp(InPreviewData);
 		// UStaticMeshComponent requires a borrowed UObject pointer at this boundary.
@@ -258,8 +256,7 @@ public:
 				: nullptr);
 		PreviewMeshComponent->SetForcedLodModel(
 			PreviewData.IsValid() ? PreviewData->SourceLODIndex + 1 : 0);
-		if (bFrameCamera
-			&& PreviewData.IsValid()
+		if (PreviewData.IsValid()
 			&& PreviewData->Bounds.IsValid)
 		{
 			const float CameraDistance = static_cast<float>(FMath::Max(
@@ -302,16 +299,8 @@ public:
 		const FSceneView* View,
 		FPrimitiveDrawInterface* PrimitiveDrawInterface) override
 	{
-		if (!View || !PrimitiveDrawInterface)
-		{
-			return;
-		}
 		FEditorViewportClient::Draw(View, PrimitiveDrawInterface);
 		if (!bDebugDrawingEnabled || !PreviewData.IsValid())
-		{
-			return;
-		}
-		if (!ensure(GEngine && GEngine->DebugMeshMaterial))
 		{
 			return;
 		}
@@ -577,42 +566,27 @@ void SFoliageBakerTreeHierarchyPreview::Construct(const FArguments& InArgs)
 }
 
 void SFoliageBakerTreeHierarchyPreview::SetPreviewData(
-	TSharedPtr<const FFoliageBakerTreeHierarchyPreviewData> InPreviewData,
-	const bool bFrameCamera)
+	TSharedPtr<const FFoliageBakerTreeHierarchyPreviewData> InPreviewData)
 {
-	if (ViewportClient.IsValid())
-	{
-		ViewportClient->SetPreviewData(
-			MoveTemp(InPreviewData),
-			bFrameCamera);
-	}
+	ViewportClient->SetPreviewData(MoveTemp(InPreviewData));
 }
 
 void SFoliageBakerTreeHierarchyPreview::SetHighlightedBranchIDs(
 	const TSet<int32>& InBranchIDs)
 {
-	if (ViewportClient.IsValid())
-	{
-		ViewportClient->SetHighlightedBranchIDs(InBranchIDs);
-	}
+	ViewportClient->SetHighlightedBranchIDs(InBranchIDs);
 }
 
 void SFoliageBakerTreeHierarchyPreview::SetResolvedLeaves(
 	const TArray<FFoliageBakerResolvedLeafCluster>& InResolvedLeaves)
 {
-	if (ViewportClient.IsValid())
-	{
-		ViewportClient->SetResolvedLeaves(InResolvedLeaves);
-	}
+	ViewportClient->SetResolvedLeaves(InResolvedLeaves);
 }
 
 void SFoliageBakerTreeHierarchyPreview::SetDebugDrawingEnabled(
 	const bool bInEnabled)
 {
-	if (ViewportClient.IsValid())
-	{
-		ViewportClient->SetDebugDrawingEnabled(bInEnabled);
-	}
+	ViewportClient->SetDebugDrawingEnabled(bInEnabled);
 }
 
 void SFoliageBakerTreeHierarchyPreview::ClearPreview()
