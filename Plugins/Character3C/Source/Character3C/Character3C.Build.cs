@@ -18,6 +18,7 @@ public class Character3C : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"EngineCameras",
 				"EnhancedInput",
 				"LocalWind",
 			}

@@ -1,17 +1,23 @@
 #include "SwordShieldCharacter.h"
 
+#include "AnimationRuntime.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Camera/CameraComponent.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "EnhancedInputComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "GameFramework/RootMotionSource.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputActionValue.h"
 #include "LocalWindSubsystem.h"
+#include "SwordShieldCatchCameraShake.h"
+#include "SwordShieldThrownShield.h"
 #include "TimerManager.h"
 
 namespace SwordShieldCharacter
@@ -49,6 +55,8 @@ ASwordShieldCharacter::ASwordShieldCharacter()
 	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
+
+	CatchCameraShake = USwordShieldCatchCameraShake::StaticClass();
 }
 
 void ASwordShieldCharacter::BeginPlay()
@@ -57,7 +65,20 @@ void ASwordShieldCharacter::BeginPlay()
 
 	MeshBaseRelativeRotation = GetMesh()->GetRelativeRotation().Quaternion();
 	PreviousYaw = GetActorRotation().Yaw;
+	BaseCameraArmLength = CameraBoom->TargetArmLength;
+	BaseCameraSocketOffset = CameraBoom->SocketOffset;
 	ApplyMovementSpeed(ESwordShieldAction::None);
+}
+
+void ASwordShieldCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (ThrownShield)
+	{
+		ThrownShield->Destroy();
+		ThrownShield = nullptr;
+	}
+
+	Super::EndPlay(EndPlayReason);
 }
 
 void ASwordShieldCharacter::Tick(float DeltaSeconds)
@@ -65,6 +86,26 @@ void ASwordShieldCharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 
 	UpdateTurnLean(DeltaSeconds);
+	UpdateShieldCamera(DeltaSeconds);
+}
+
+void ASwordShieldCharacter::UpdateShieldCamera(float DeltaSeconds)
+{
+	const float TargetAimBlend = CurrentAction == ESwordShieldAction::ShieldThrow ? 1.0f : 0.0f;
+	CurrentAimCameraBlend = FMath::FInterpTo(CurrentAimCameraBlend, TargetAimBlend, DeltaSeconds, AimCameraInterpSpeed);
+
+	float TargetPull = 0.0f;
+	if (ThrownShield)
+	{
+		if (const TOptional<float> TimeUntilCaught = ThrownShield->GetTimeUntilCaught(); TimeUntilCaught.IsSet())
+		{
+			TargetPull = CatchCameraPullBack * (1.0f - FMath::Clamp(TimeUntilCaught.GetValue() / CatchCameraPullTime, 0.0f, 1.0f));
+		}
+	}
+
+	CurrentCatchCameraPull = FMath::FInterpTo(CurrentCatchCameraPull, TargetPull, DeltaSeconds, CatchCameraInterpSpeed);
+	CameraBoom->TargetArmLength = FMath::Lerp(BaseCameraArmLength, AimCameraArmLength, CurrentAimCameraBlend) + CurrentCatchCameraPull;
+	CameraBoom->SocketOffset = FMath::Lerp(BaseCameraSocketOffset, AimCameraSocketOffset, CurrentAimCameraBlend);
 }
 
 void ASwordShieldCharacter::UpdateTurnLean(float DeltaSeconds)
@@ -104,6 +145,8 @@ void ASwordShieldCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInp
 	EnhancedInput->BindAction(DodgeAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::DodgePressed);
 	EnhancedInput->BindAction(SprintAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::SprintPressed);
 	EnhancedInput->BindAction(SprintAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::SprintReleased);
+	EnhancedInput->BindAction(ShieldThrowAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::ShieldThrowPressed);
+	EnhancedInput->BindAction(ShieldThrowAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::ShieldThrowReleased);
 }
 
 void ASwordShieldCharacter::NotifyControllerChanged()
@@ -130,7 +173,8 @@ void ASwordShieldCharacter::Move(const FInputActionValue& Value)
 	MoveInputDirection = Forward * Input.Y + Right * Input.X;
 
 	const bool bMovementAllowed = CurrentAction == ESwordShieldAction::None || CurrentAction == ESwordShieldAction::Whirlwind
-		|| CurrentAction == ESwordShieldAction::Charge;
+		|| CurrentAction == ESwordShieldAction::Charge || CurrentAction == ESwordShieldAction::ShieldThrow
+		|| CurrentAction == ESwordShieldAction::ShieldRecall;
 	if (bMovementAllowed)
 	{
 		AddMovementInput(Forward, Input.Y);
@@ -196,7 +240,7 @@ void ASwordShieldCharacter::LightAttackInputReleased()
 
 void ASwordShieldCharacter::LightAttackTapped()
 {
-	if (CurrentAction == ESwordShieldAction::LightAttack && !bCancelWindowOpen)
+	if (HasCancelWindow(CurrentAction) && !bCancelWindowOpen)
 	{
 		bLightAttackBuffered = true;
 		return;
@@ -250,6 +294,47 @@ void ASwordShieldCharacter::SprintReleased()
 	ApplyMovementSpeed(CurrentAction);
 }
 
+void ASwordShieldCharacter::ShieldThrowPressed()
+{
+	if (!CanStartActionFromCurrentState())
+	{
+		return;
+	}
+
+	if (!ThrownShield)
+	{
+		StartShieldThrow();
+	}
+	else if (!ThrownShield->IsRecalled())
+	{
+		StartShieldRecall();
+	}
+}
+
+void ASwordShieldCharacter::ShieldThrowReleased()
+{
+	if (CurrentAction != ESwordShieldAction::ShieldThrow)
+	{
+		return;
+	}
+
+	const TObjectPtr<UAnimInstance> AnimInstance = GetMeshAnimInstance();
+	if (!AnimInstance)
+	{
+		return;
+	}
+
+	const FName CurrentSection = AnimInstance->Montage_GetCurrentSection(ShieldThrowMontage);
+	if (CurrentSection == ShieldAimingSectionName)
+	{
+		AnimInstance->Montage_JumpToSection(ShieldThrowSectionName, ShieldThrowMontage);
+	}
+	else if (CurrentSection == ShieldRaiseSectionName)
+	{
+		AnimInstance->Montage_SetNextSection(ShieldRaiseSectionName, ShieldThrowSectionName, ShieldThrowMontage);
+	}
+}
+
 void ASwordShieldCharacter::ApplyMovementSpeed(ESwordShieldAction SpeedAction)
 {
 	float SpeedScale = 1.0f;
@@ -261,6 +346,14 @@ void ASwordShieldCharacter::ApplyMovementSpeed(ESwordShieldAction SpeedAction)
 	{
 		SpeedScale = ChargeMoveSpeedScale;
 	}
+	else if (SpeedAction == ESwordShieldAction::ShieldThrow)
+	{
+		SpeedScale = ShieldAimMoveSpeedScale;
+	}
+	else if (SpeedAction == ESwordShieldAction::ShieldRecall)
+	{
+		SpeedScale = ShieldRecallMoveSpeedScale;
+	}
 	GetCharacterMovement()->MaxWalkSpeed = (bSprintInputHeld ? SprintSpeed : WalkSpeed) * SpeedScale;
 }
 
@@ -271,20 +364,22 @@ bool ASwordShieldCharacter::IsOnGround() const
 
 bool ASwordShieldCharacter::CanStartActionFromCurrentState() const
 {
-	switch (CurrentAction)
+	if (CurrentAction == ESwordShieldAction::None)
 	{
-	case ESwordShieldAction::None:
 		return IsOnGround();
-	case ESwordShieldAction::LightAttack:
-		return bCancelWindowOpen;
-	default:
-		return false;
 	}
+	return HasCancelWindow(CurrentAction) && bCancelWindowOpen;
+}
+
+bool ASwordShieldCharacter::HasCancelWindow(ESwordShieldAction Action)
+{
+	return Action == ESwordShieldAction::LightAttack || Action == ESwordShieldAction::ShieldThrow
+		|| Action == ESwordShieldAction::ShieldRecall;
 }
 
 void ASwordShieldCharacter::OnCancelWindowBegin(const UAnimSequenceBase& Animation)
 {
-	if (CurrentAction != ESwordShieldAction::LightAttack || &Animation != ActiveActionMontage.Get())
+	if (!HasCancelWindow(CurrentAction) || &Animation != ActiveActionMontage.Get())
 	{
 		return;
 	}
@@ -300,7 +395,7 @@ void ASwordShieldCharacter::OnCancelWindowBegin(const UAnimSequenceBase& Animati
 	}
 	else if (bLightAttackBuffered)
 	{
-		StartLightAttack(LightAttackComboIndex + 1);
+		StartLightAttack(CurrentAction == ESwordShieldAction::LightAttack ? LightAttackComboIndex + 1 : 0);
 	}
 }
 
@@ -466,6 +561,106 @@ TObjectPtr<UAnimMontage> ASwordShieldCharacter::SelectDodgeMontage(const FVector
 	return AngleFromFacing > 0.0f ? DodgeRightMontage : DodgeLeftMontage;
 }
 
+void ASwordShieldCharacter::StartShieldThrow()
+{
+	if (!ShieldThrowMontage || !ThrownShieldClass || PlayActionMontage(ESwordShieldAction::ShieldThrow, *ShieldThrowMontage) <= 0.0f)
+	{
+		return;
+	}
+
+	ApplyMovementSpeed(ESwordShieldAction::ShieldThrow);
+	// Face the camera's heading now and keep turning with it while the throw lasts.
+	SetActorRotation(FRotator(0.0f, GetControlRotation().Yaw, 0.0f));
+	GetCharacterMovement()->bOrientRotationToMovement = false;
+	GetCharacterMovement()->bUseControllerDesiredRotation = true;
+}
+
+void ASwordShieldCharacter::OnShieldReleaseNotify(const UAnimSequenceBase& Animation)
+{
+	if (CurrentAction != ESwordShieldAction::ShieldThrow || &Animation != ActiveActionMontage.Get() || ThrownShield || !ThrownShieldClass)
+	{
+		return;
+	}
+
+	const TOptional<FTransform> ShieldInBone = GetShieldInBoneTransform();
+	if (!ShieldInBone.IsSet())
+	{
+		return;
+	}
+
+	FActorSpawnParameters SpawnParameters;
+	SpawnParameters.Owner = this;
+	SpawnParameters.Instigator = this;
+	SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ThrownShield = GetWorld()->SpawnActor<ASwordShieldThrownShield>(ThrownShieldClass, GetMesh()->GetSocketTransform(ShieldBoneName), SpawnParameters);
+	if (!ThrownShield)
+	{
+		return;
+	}
+
+	ThrownShield->OnReturned.BindUObject(this, &ASwordShieldCharacter::OnThrownShieldReturned);
+	// The aim ray is the camera's view axis, which passes through the screen centre.
+	ThrownShield->Launch(FollowCamera->GetComponentLocation(), FollowCamera->GetForwardVector(), *GetMesh(), ShieldBoneName, ShieldInBone.GetValue());
+	GetMesh()->HideBoneByName(ShieldBoneName, EPhysBodyOp::PBO_None);
+}
+
+bool ASwordShieldCharacter::IsAimingShield() const
+{
+	return CurrentAction == ESwordShieldAction::ShieldThrow && !ThrownShield;
+}
+
+void ASwordShieldCharacter::StartShieldRecall()
+{
+	if (!ShieldRecallMontage || PlayActionMontage(ESwordShieldAction::ShieldRecall, *ShieldRecallMontage) <= 0.0f)
+	{
+		return;
+	}
+
+	ApplyMovementSpeed(ESwordShieldAction::ShieldRecall);
+	// The return bows out to the shield's side, so it comes in toward the shield hand.
+	ThrownShield->Recall(-GetActorRightVector());
+}
+
+void ASwordShieldCharacter::OnThrownShieldReturned()
+{
+	ThrownShield = nullptr;
+	GetMesh()->UnHideBoneByName(ShieldBoneName);
+
+	if (CurrentAction == ESwordShieldAction::ShieldRecall)
+	{
+		if (const TObjectPtr<UAnimInstance> AnimInstance = GetMeshAnimInstance())
+		{
+			AnimInstance->Montage_JumpToSection(ShieldCatchSectionName, ShieldRecallMontage);
+		}
+	}
+
+	const TObjectPtr<APlayerController> PlayerController = Cast<APlayerController>(GetController());
+	if (PlayerController && PlayerController->PlayerCameraManager && CatchCameraShake)
+	{
+		PlayerController->PlayerCameraManager->StartCameraShake(CatchCameraShake);
+	}
+}
+
+TOptional<FTransform> ASwordShieldCharacter::GetShieldInBoneTransform() const
+{
+	const TObjectPtr<USkeletalMesh> MeshAsset = GetMesh()->GetSkeletalMeshAsset();
+	if (!MeshAsset)
+	{
+		return {};
+	}
+
+	const FReferenceSkeleton& RefSkeleton = MeshAsset->GetRefSkeleton();
+	const int32 BoneIndex = RefSkeleton.FindBoneIndex(ShieldBoneName);
+	if (BoneIndex == INDEX_NONE)
+	{
+		return {};
+	}
+
+	// In the reference pose the shield's pivot is the bone's position and its axes are the mesh's.
+	const FTransform BoneReference = FAnimationRuntime::GetComponentSpaceTransformRefPose(RefSkeleton, BoneIndex);
+	return FTransform(BoneReference.GetLocation()) * BoneReference.Inverse();
+}
+
 float ASwordShieldCharacter::PlayActionMontage(ESwordShieldAction NewAction, UAnimMontage& Montage)
 {
 	const TObjectPtr<UAnimInstance> AnimInstance = GetMeshAnimInstance();
@@ -511,6 +706,18 @@ void ASwordShieldCharacter::EndCurrentActionEffects()
 	case ESwordShieldAction::LightAttack:
 		bLightAttackBuffered = false;
 		bCancelWindowOpen = false;
+		break;
+	case ESwordShieldAction::ShieldThrow:
+		bLightAttackBuffered = false;
+		bCancelWindowOpen = false;
+		ApplyMovementSpeed(ESwordShieldAction::None);
+		GetCharacterMovement()->bOrientRotationToMovement = true;
+		GetCharacterMovement()->bUseControllerDesiredRotation = false;
+		break;
+	case ESwordShieldAction::ShieldRecall:
+		bLightAttackBuffered = false;
+		bCancelWindowOpen = false;
+		ApplyMovementSpeed(ESwordShieldAction::None);
 		break;
 	case ESwordShieldAction::Whirlwind:
 		GetWorldTimerManager().ClearTimer(WhirlwindDurationTimer);

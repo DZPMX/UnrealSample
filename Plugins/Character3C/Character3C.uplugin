@@ -19,6 +19,10 @@
 	],
 	"Plugins": [
 		{
+			"Name": "EngineCameras",
+			"Enabled": true
+		},
+		{
 			"Name": "EnhancedInput",
 			"Enabled": true
 		},
