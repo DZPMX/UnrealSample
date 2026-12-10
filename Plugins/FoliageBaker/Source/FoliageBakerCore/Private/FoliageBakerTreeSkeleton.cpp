@@ -1174,7 +1174,9 @@ namespace
 		Result.OccupiedVoxelCount = GpuResult.OccupiedVoxelCount;
 		Result.OccupiedComponentCount = 1;
 		Result.ConnectedComponentCount = 1;
-		Result.ConnectedInteriorVoxelCount = ReachableVoxelCount;
+		Result.RootedSkeletonVoxelCount = ReachableVoxelCount;
+		Result.UnrootedSkeletonVoxelCount =
+			VoxelIndices.Num() - ReachableVoxelCount;
 		Result.CellSize = GpuResult.CellSize;
 		return !Result.Nodes.IsEmpty() && !Result.Edges.IsEmpty();
 	}
@@ -1309,11 +1311,12 @@ FFoliageBakerTreeSkeletonResult FFoliageBakerTreeSkeleton::Build(
 			bGenerateSubbranches);
 		Result.bSucceeded = !Result.Nodes.IsEmpty() && !Result.Edges.IsEmpty();
 		Result.Report = FString::Printf(
-			TEXT("%s %d node(s), %d edge(s), %d branch group(s), %d uncovered wood triangle(s), %.2f maximum wood coverage ratio."),
+			TEXT("%s %d node(s), %d edge(s), %d branch group(s), %d skeleton voxel(s) not connected to the root, %d uncovered wood triangle(s), %.2f maximum wood coverage ratio."),
 			*GpuSkeleton.Report,
 			Result.Nodes.Num(),
 			Result.Edges.Num(),
 			BranchCount,
+			Result.UnrootedSkeletonVoxelCount,
 			Result.UncoveredWoodTriangleCount,
 			Result.MaximumWoodCoverageRatio);
 		return Result;

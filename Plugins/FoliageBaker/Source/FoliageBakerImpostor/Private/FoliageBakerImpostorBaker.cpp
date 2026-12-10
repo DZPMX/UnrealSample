@@ -46,6 +46,13 @@ namespace
 		FIntPoint GridIndex = FIntPoint::ZeroValue;
 	};
 
+	// Rows and columns of the octahedral direction grid. The panel limits Frame
+	// Grid Size to this range; a script can set any integer, so it is limited here.
+	int32 GetFrameGridSize(const UFoliageBakerImpostorSettings& Settings)
+	{
+		return FMath::Clamp(Settings.FrameGridSize, 3, 8);
+	}
+
 	struct FImpostorBakeStats
 	{
 		int32 AtlasWidth = 0;
@@ -157,7 +164,7 @@ namespace
 		FImpostorBakeStats& OutStats,
 		double& OutSharedCaptureHalfExtent)
 	{
-		const int32 GridSize = FMath::Clamp(Settings.FrameGridSize, 3, 8);
+		const int32 GridSize = GetFrameGridSize(Settings);
 		OutStats.ViewCount = GridSize * GridSize;
 		OutViews.Reset(OutStats.ViewCount);
 		OutTileInfos.Reset(OutStats.ViewCount);
@@ -325,7 +332,6 @@ namespace
 			InOutData.PRTShadowPixels.Init(PRTShadow::UnoccludedCoefficients, PixelCount);
 		}
 
-		const TArray<FStaticMaterial>& SourceMaterials = SourceStaticMesh.GetStaticMaterials();
 		const double SharedCaptureHalfExtent = FMath::Max(InOutData.SharedCaptureHalfExtent, UE_DOUBLE_SMALL_NUMBER);
 		const FVector SharedCenter = InOutData.SourceBounds.Origin;
 		const TArray<UE::FoliageBaker::PlaneCover::FCrackReductionProjection> NoCrackReductionProjections;
@@ -365,19 +371,6 @@ namespace
 				MaterialInput.MaterialInterface =
 					InOutData.BakeMaterialOverrides.ResolveMaterial(
 						MaterialIndex);
-				if (!MaterialInput.MaterialInterface)
-				{
-					MaterialInput.MaterialInterface.Reset(
-						SourceMaterials.IsValidIndex(MaterialIndex)
-							? SourceMaterials[MaterialIndex]
-								.MaterialInterface.Get()
-							: nullptr);
-				}
-				if (!MaterialInput.MaterialInterface)
-				{
-					MaterialInput.MaterialInterface.Reset(
-						UMaterial::GetDefaultMaterial(MD_Surface));
-				}
 
 				UE::FoliageBaker::ProjectedMaterialBake::FPlaneSideBakeParams ProjectedBakeParams;
 				ProjectedBakeParams.CaptureRayDirection = View.CaptureRayDirection;
@@ -937,14 +930,13 @@ namespace
 		MaterialSlotNames[PolygonGroupID] = TEXT("ImpostorProxy");
 		const FVector Center = SourceBounds.Origin;
 		const double HalfExtent = FMath::Max(SharedCaptureHalfExtent, UE_DOUBLE_SMALL_NUMBER);
-		const double ClampedFrameGridSize = FMath::Clamp(FrameGridSize, 3, 8);
-		const auto EncodeStoredUV = [ClampedFrameGridSize](const FVector2D& CutoutUV)
+		const auto EncodeStoredUV = [FrameGridSize](const FVector2D& CutoutUV)
 		{
 			const double U = (FMath::Clamp(CutoutUV.X, 0.0, 1.0) + 0.001) * 0.995;
 			const double V = (FMath::Clamp(CutoutUV.Y, 0.0, 1.0) + 0.001) * 0.995;
 			return FVector2f(
-				static_cast<float>((U / ClampedFrameGridSize) / 10.0),
-				static_cast<float>((V / ClampedFrameGridSize) / 10.0));
+				static_cast<float>((U / FrameGridSize) / 10.0),
+				static_cast<float>((V / FrameGridSize) / 10.0));
 		};
 		const FVector FaceNormal = FVector::UpVector;
 		const FVector FaceTangent = FVector::ForwardVector;
@@ -1220,7 +1212,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 			BakeData.Views,
 			BakeData.CoverageValues,
 			BakeData.Stats.AtlasWidth,
-			Settings.FrameGridSize,
+			GetFrameGridSize(Settings),
 			MeshDescription,
 			Error))
 	{
@@ -1320,8 +1312,7 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		Result.Report = FFoliageBakerBakeReport::MakeFailure(SourceStaticMesh.GetName(), Error);
 		return Result;
 	}
-	const float FrameGridSize = static_cast<float>(
-		FMath::Clamp(Settings.FrameGridSize, 3, 8));
+	const float FrameGridSize = static_cast<float>(GetFrameGridSize(Settings));
 	MaterialParams.ScalarParameterValues.Add({
 		Settings.FramesParameterName,
 		FrameGridSize
@@ -1492,8 +1483,8 @@ FFoliageBakerImpostorBakeResult FFoliageBakerImpostorBaker::Bake(
 		TEXT("sampling grid"),
 		FString::Printf(
 			TEXT("%dx%d octahedral directions (%d views)"),
-			FMath::Clamp(Settings.FrameGridSize, 3, 8),
-			FMath::Clamp(Settings.FrameGridSize, 3, 8),
+			GetFrameGridSize(Settings),
+			GetFrameGridSize(Settings),
 			BakeData.Stats.ViewCount));
 	SuccessReport.Add(
 		TEXT("atlas"),

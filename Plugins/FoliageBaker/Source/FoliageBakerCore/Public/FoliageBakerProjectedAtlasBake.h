@@ -14,12 +14,6 @@ namespace UE::FoliageBaker::PRTShadow
 
 namespace UE::FoliageBaker::ProjectedAtlasBake
 {
-	enum class EInvalidMaterialPolicy : uint8
-	{
-		Fail,
-		UseDefaultMaterial
-	};
-
 	struct FOLIAGEBAKERCORE_API FStats
 	{
 		int32 Width = 0;
@@ -79,7 +73,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 	struct FOLIAGEBAKERCORE_API FPolicy
 	{
 		MaterialResolver::FMaterialOutputSelection OutputSelection;
-		EInvalidMaterialPolicy InvalidMaterialPolicy = EInvalidMaterialPolicy::Fail;
 		bool bConvertNormalsToCaptureFrame = false;
 		bool bIncludeCrackReductionForTrunkCards = true;
 		TOptional<FPRTShadowOutput> PRTShadow;

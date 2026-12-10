@@ -70,14 +70,14 @@ namespace
 	// Runs one Data Bake step on the page. Before the tool has been opened
 	// there is no page, and the result says how to open it.
 	FFoliageBakerScriptMeshResult RunDataBakeStep(
-		FFoliageBakerDataBakeStepResult (SFoliageBakerDataBakePanel::*Step)())
+		const TFunctionRef<FFoliageBakerDataBakeStepResult(SFoliageBakerDataBakePanel&)> Step)
 	{
 		const TSharedPtr<SFoliageBakerDataBakePanel> DataBakePanel =
 			GetEditorModule().GetDataBakePanel();
 		FFoliageBakerDataBakeStepResult StepResult;
 		if (DataBakePanel.IsValid())
 		{
-			StepResult = ((*DataBakePanel).*Step)();
+			StepResult = Step(*DataBakePanel);
 		}
 		else
 		{
@@ -86,12 +86,74 @@ namespace
 		}
 		return MakeDataBakeStepScriptResult(StepResult);
 	}
+
+	// Script arrays hold raw pointers at the reflection boundary; null entries
+	// are left out.
+	TArray<TStrongObjectPtr<UStaticMesh>> MakeStaticMeshList(
+		const TArray<UStaticMesh*>& StaticMeshes)
+	{
+		TArray<TStrongObjectPtr<UStaticMesh>> StaticMeshList;
+		StaticMeshList.Reserve(StaticMeshes.Num());
+		for (const TObjectPtr<UStaticMesh> StaticMesh : StaticMeshes)
+		{
+			if (StaticMesh)
+			{
+				StaticMeshList.Emplace(StaticMesh.Get());
+			}
+		}
+		return StaticMeshList;
+	}
+
+	TArray<FFoliageBakerScriptAssetIssue> MakeScriptAssetIssues(
+		const TArray<FFoliageBakerAssetIssue>& Issues)
+	{
+		TArray<FFoliageBakerScriptAssetIssue> ScriptIssues;
+		ScriptIssues.Reserve(Issues.Num());
+		for (const FFoliageBakerAssetIssue& Issue : Issues)
+		{
+			FFoliageBakerScriptAssetIssue& ScriptIssue =
+				ScriptIssues.AddDefaulted_GetRef();
+			ScriptIssue.StaticMesh = Issue.StaticMesh.Get();
+			ScriptIssue.Check = Issue.CheckId;
+			ScriptIssue.Problem = Issue.Problem;
+			ScriptIssue.Fix = Issue.Fix;
+		}
+		return ScriptIssues;
+	}
 }
 
 UFoliageBakerProxyBakeSettings* UFoliageBakerScriptLibrary::GetPanelSettings(
 	const EFoliageBakerProxyFeatureKind Feature)
 {
 	return GetEditorModule().MakeProxyFeature(Feature).Settings.Get();
+}
+
+void UFoliageBakerScriptLibrary::ResetPanelSettings(
+	const EFoliageBakerProxyFeatureKind Feature)
+{
+	FFoliageBakerFeatureTool::ResetSettingsToDefaults(
+		*GetEditorModule().MakeProxyFeature(Feature).Settings);
+}
+
+void UFoliageBakerScriptLibrary::SavePanelSettings(UObject* Settings)
+{
+	// A script can pass None at the reflection boundary.
+	if (const TObjectPtr<UObject> SettingsObject = Settings)
+	{
+		FFoliageBakerFeatureTool::SaveSettings(*SettingsObject);
+	}
+}
+
+bool UFoliageBakerScriptLibrary::ResetDataBakeSettings()
+{
+	const TSharedPtr<SFoliageBakerDataBakePanel> DataBakePanel =
+		GetEditorModule().GetDataBakePanel();
+	if (!DataBakePanel.IsValid())
+	{
+		return false;
+	}
+	DataBakePanel->ResetParameters();
+	return true;
 }
 
 TArray<UStaticMesh*> UFoliageBakerScriptLibrary::GetQueuedStaticMeshes()
@@ -123,6 +185,26 @@ FText UFoliageBakerScriptLibrary::GetBakeBlocker(
 		GetEditorModule().MakeProxyFeature(Feature));
 }
 
+TArray<FFoliageBakerScriptAssetIssue> UFoliageBakerScriptLibrary::FindAssetIssues(
+	const TArray<UStaticMesh*>& StaticMeshes)
+{
+	const TArray<TStrongObjectPtr<UStaticMesh>> StaticMeshList =
+		MakeStaticMeshList(StaticMeshes);
+	return MakeScriptAssetIssues(
+		FFoliageBakerAssetPrecheck::FindIssues(StaticMeshList));
+}
+
+TArray<FFoliageBakerScriptAssetIssue> UFoliageBakerScriptLibrary::FixAssetIssues(
+	const TArray<UStaticMesh*>& StaticMeshes)
+{
+	const TArray<TStrongObjectPtr<UStaticMesh>> StaticMeshList =
+		MakeStaticMeshList(StaticMeshes);
+	FFoliageBakerAssetPrecheck::FixIssues(
+		FFoliageBakerAssetPrecheck::FindIssues(StaticMeshList));
+	return MakeScriptAssetIssues(
+		FFoliageBakerAssetPrecheck::FindIssues(StaticMeshList));
+}
+
 TArray<FFoliageBakerScriptMeshResult> UFoliageBakerScriptLibrary::BakeProxies(
 	const EFoliageBakerProxyFeatureKind Feature,
 	const FFoliageBakerScriptBakeOptions& Options)
@@ -137,7 +219,8 @@ TArray<FFoliageBakerScriptMeshResult> UFoliageBakerScriptLibrary::BakeProxies(
 	const FFoliageBakerProxyBakeBatchResult BatchResult =
 		FFoliageBakerFeatureTool::RunProxyBake(
 			GetEditorModule().MakeProxyFeature(Feature),
-			OutputChoices);
+			OutputChoices,
+			EFoliageBakerAssetIssueResponse::LeaveUnfixed);
 
 	TArray<FFoliageBakerScriptMeshResult> ScriptResults;
 	ScriptResults.Reserve(BatchResult.MeshResults.Num());
@@ -254,16 +337,28 @@ void UFoliageBakerScriptLibrary::ClearDataBakeLeafAnnotation(
 
 FFoliageBakerScriptMeshResult UFoliageBakerScriptLibrary::AnalyzeDataBakeHierarchy()
 {
-	return RunDataBakeStep(&SFoliageBakerDataBakePanel::AnalyzeTreeHierarchy);
+	return RunDataBakeStep(
+		[](SFoliageBakerDataBakePanel& DataBakePanel)
+		{
+			return DataBakePanel.AnalyzeTreeHierarchy();
+		});
 }
 
 FFoliageBakerScriptMeshResult UFoliageBakerScriptLibrary::ResolveDataBakeLeaves()
 {
 	return RunDataBakeStep(
-		&SFoliageBakerDataBakePanel::ResolveDataBakeLeafOwnership);
+		[](SFoliageBakerDataBakePanel& DataBakePanel)
+		{
+			return DataBakePanel.ResolveDataBakeLeafOwnership();
+		});
 }
 
 FFoliageBakerScriptMeshResult UFoliageBakerScriptLibrary::BakeWindData()
 {
-	return RunDataBakeStep(&SFoliageBakerDataBakePanel::BakeWindData);
+	return RunDataBakeStep(
+		[](SFoliageBakerDataBakePanel& DataBakePanel)
+		{
+			return DataBakePanel.BakeWindData(
+				EFoliageBakerAssetIssueResponse::LeaveUnfixed);
+		});
 }

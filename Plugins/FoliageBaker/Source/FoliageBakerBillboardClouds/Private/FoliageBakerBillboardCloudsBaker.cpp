@@ -275,8 +275,6 @@ namespace
 	{
 		UE::FoliageBaker::ProjectedAtlasBake::FPolicy Policy;
 		Policy.OutputSelection = OutputSelection;
-		Policy.InvalidMaterialPolicy =
-			UE::FoliageBaker::ProjectedAtlasBake::EInvalidMaterialPolicy::UseDefaultMaterial;
 		Policy.bIncludeCrackReductionForTrunkCards = false;
 		Policy.DiagnosticName = TEXT("BillboardClouds atlas");
 		Policy.MaterialAlphaPolicyDetails =
@@ -761,13 +759,6 @@ namespace
 				return false;
 			}
 		}
-		// Match the local-space depth half extent used by the tile projection.
-		MaterialParams.ScalarParameterValues.Add({
-			EditorSettings.DepthBoundsScaleParameterName,
-			static_cast<float>(FMath::Max(
-				static_cast<double>(CoverData.FixedFrameWPOBounds.SphereRadius),
-				UE_DOUBLE_SMALL_NUMBER))
-		});
 		OutData.Material = FFoliageBakerAssetBuilder::CreateMaterialInstanceAsset(
 			StaticMesh,
 			AssetTransaction,
@@ -1067,7 +1058,9 @@ namespace
 		const FProxyAssetBuildResult& BuildResult,
 		TArray<TStrongObjectPtr<UObject>>& OutCreatedAssets)
 	{
-		if (BuildResult.ProxyMesh)
+		// With an Add/Replace LOD output the proxy mesh is the source Static
+		// Mesh itself, which this bake changed but did not create.
+		if (BuildResult.MeshOutputMode == EFoliageBakerMeshAssetOutputMode::SeparateMeshAsset && BuildResult.ProxyMesh)
 		{
 			OutCreatedAssets.Add(BuildResult.ProxyMesh);
 		}

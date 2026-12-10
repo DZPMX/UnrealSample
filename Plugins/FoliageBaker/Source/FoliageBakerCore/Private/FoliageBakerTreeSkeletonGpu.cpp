@@ -4,12 +4,14 @@
 
 #include "Algo/Sort.h"
 #include "DataDrivenShaderPlatformInfo.h"
+#include "DynamicRHI.h"
 #include "GlobalShader.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RenderCommandFence.h"
 #include "RenderingThread.h"
 #include "RHIGPUReadback.h"
+#include "RHIStats.h"
 #include "ShaderParameterStruct.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogFoliageBakerTreeSkeletonGpu, Log, All);
@@ -519,6 +521,26 @@ FFoliageBakerGpuTreeSkeletonResult FFoliageBakerTreeSkeletonGpu::Build(
 		GridCellCount,
 		ClassificationBufferMegabytes,
 		CellSize);
+	// The classification buffers cover the whole grid and are the largest
+	// allocation of the build. A grid that cannot fit the graphics adapter is
+	// refused here instead of failing inside the driver.
+	FTextureMemoryStats GraphicsMemoryStats;
+	RHIGetTextureMemoryStats(GraphicsMemoryStats);
+	const double GraphicsMemoryMegabytes =
+		static_cast<double>(GraphicsMemoryStats.GetTotalDeviceWorkingMemory())
+			/ (1024.0 * 1024.0);
+	if (GraphicsMemoryStats.AreHardwareStatsValid()
+		&& ClassificationBufferMegabytes > GraphicsMemoryMegabytes)
+	{
+		Result.Report = FString::Printf(
+			TEXT("The %dx%dx%d voxel grid needs %.0f MiB of graphics memory, but the graphics adapter has %.0f MiB. Lower Voxel Resolution."),
+			Dimensions.X,
+			Dimensions.Y,
+			Dimensions.Z,
+			ClassificationBufferMegabytes,
+			GraphicsMemoryMegabytes);
+		return Result;
+	}
 
 	const TSharedRef<FGpuReadbackPayload, ESPMode::ThreadSafe> Payload =
 		MakeShared<FGpuReadbackPayload, ESPMode::ThreadSafe>();

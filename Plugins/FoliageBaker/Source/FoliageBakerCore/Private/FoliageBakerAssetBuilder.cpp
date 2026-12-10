@@ -9,6 +9,7 @@
 #include "Engine/Texture2D.h"
 #include "FoliageBakerAtlasTools.h"
 #include "FoliageBakerPRTShadow.h"
+#include "Hash/xxhash.h"
 #include "ImageCore.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -24,7 +25,6 @@
 #include "StaticMeshResources.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "UObject/MetaData.h"
-#include "UObject/ObjectEditorOptionalSupport.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 
@@ -469,97 +469,6 @@ namespace
 		}
 	}
 
-	bool EnsureMaterialInstanceEditorOnlyData(
-		UMaterialInstanceConstant& MaterialInstance,
-		FString& OutError)
-	{
-#if WITH_EDITORONLY_DATA
-		FObjectProperty* EditorOnlyDataProperty = FindFProperty<FObjectProperty>(
-			UMaterialInterface::StaticClass(),
-			TEXT("EditorOnlyData"));
-		if (!EditorOnlyDataProperty
-			|| !UMaterialInstanceEditorOnlyData::StaticClass()->IsChildOf(
-				EditorOnlyDataProperty->PropertyClass))
-		{
-			OutError = FString::Printf(
-				TEXT("Could not repair %s because the MaterialInterface EditorOnlyData property is unavailable or incompatible."),
-				*MaterialInstance.GetPathName());
-			return false;
-		}
-
-		const FString EditorOnlyDataName =
-			MaterialInstance.GetName() + TEXT("EditorOnlyData");
-		UMaterialInstanceEditorOnlyData* AttachedEditorOnlyData =
-			MaterialInstance.GetEditorOnlyData();
-		if (AttachedEditorOnlyData
-			&& AttachedEditorOnlyData->GetOuter() == &MaterialInstance
-			&& AttachedEditorOnlyData->GetName() == EditorOnlyDataName)
-		{
-			AttachedEditorOnlyData->ClearFlags(RF_Transient);
-			AttachedEditorOnlyData->SetFlags(
-				PersistentAssetFlags & RF_PropagateToSubObjects);
-			return true;
-		}
-
-		const TObjectPtr<UObject> ExistingObject =
-			StaticFindObject(nullptr, &MaterialInstance, *EditorOnlyDataName);
-		TObjectPtr<UMaterialInstanceEditorOnlyData> RepairedEditorOnlyData =
-			Cast<UMaterialInstanceEditorOnlyData>(ExistingObject.Get());
-		if (ExistingObject && !RepairedEditorOnlyData)
-		{
-			OutError = FString::Printf(
-				TEXT("Could not repair %s because subobject %s exists with incompatible class %s."),
-				*MaterialInstance.GetPathName(),
-				*EditorOnlyDataName,
-				*ExistingObject->GetClass()->GetPathName());
-			return false;
-		}
-
-		if (!RepairedEditorOnlyData)
-		{
-			RepairedEditorOnlyData =
-				Cast<UMaterialInstanceEditorOnlyData>(
-					UE::EditorOptional::CreateEditorOptionalObject(
-						&MaterialInstance,
-						UMaterialInstanceEditorOnlyData::StaticClass(),
-						*EditorOnlyDataName));
-		}
-		if (!RepairedEditorOnlyData)
-		{
-			OutError = FString::Printf(
-				TEXT("Could not recreate MaterialInstanceEditorOnlyData for %s."),
-				*MaterialInstance.GetPathName());
-			return false;
-		}
-		if (AttachedEditorOnlyData
-			&& AttachedEditorOnlyData != RepairedEditorOnlyData)
-		{
-			RepairedEditorOnlyData->StaticParameters =
-				AttachedEditorOnlyData->StaticParameters;
-		}
-		RepairedEditorOnlyData->ClearFlags(RF_Transient);
-		RepairedEditorOnlyData->SetFlags(
-			PersistentAssetFlags & RF_PropagateToSubObjects);
-
-		EditorOnlyDataProperty->SetObjectPropertyValue_InContainer(
-			&MaterialInstance,
-			RepairedEditorOnlyData);
-		if (!MaterialInstance.IsEditorOnlyDataValid())
-		{
-			OutError = FString::Printf(
-				TEXT("MaterialInstanceEditorOnlyData repair did not attach to %s."),
-				*MaterialInstance.GetPathName());
-			return false;
-		}
-		UE_LOG(
-			LogFoliageBakerAssetBuilder,
-			Warning,
-			TEXT("Recreated missing MaterialInstanceEditorOnlyData for legacy damaged MIC %s."),
-			*MaterialInstance.GetPathName());
-#endif
-		return true;
-	}
-
 	bool RestoreSnapshotProperties(UObject& Backup, UObject& Original)
 	{
 		UEngine::FCopyPropertiesForUnrelatedObjectsParams RestoreParams;
@@ -572,23 +481,9 @@ namespace
 			Cast<UMaterialInstanceConstant>(&Backup);
 		if (OriginalMaterialInstance && BackupMaterialInstance)
 		{
-			FString RepairError;
-			if (!EnsureMaterialInstanceEditorOnlyData(
-					*OriginalMaterialInstance,
-					RepairError)
-				|| !BackupMaterialInstance->IsEditorOnlyDataValid())
-			{
-				UE_LOG(
-					LogFoliageBakerAssetBuilder,
-					Error,
-					TEXT("Could not safely restore MIC snapshot for %s: %s"),
-					*Original.GetPathName(),
-					RepairError.IsEmpty()
-						? TEXT("the snapshot has no MaterialInstanceEditorOnlyData")
-						: *RepairError);
-				return false;
-			}
-
+			// A Material Instance keeps its static switches in a subobject. The copy
+			// must leave the original pointing at its own subobject, and the
+			// subobject's values are restored separately below.
 			const TObjectPtr<UMaterialInstanceEditorOnlyData> OriginalEditorOnlyData =
 				OriginalMaterialInstance->GetEditorOnlyData();
 			const TObjectPtr<UMaterialInstanceEditorOnlyData> BackupEditorOnlyData =
@@ -606,20 +501,7 @@ namespace
 				&Backup,
 				&Original,
 				RestoreParams);
-
-			if (!EnsureMaterialInstanceEditorOnlyData(
-					*OriginalMaterialInstance,
-					RepairError))
-			{
-				UE_LOG(
-					LogFoliageBakerAssetBuilder,
-					Error,
-					TEXT("MIC snapshot restore detached MaterialInstanceEditorOnlyData for %s: %s"),
-					*Original.GetPathName(),
-					*RepairError);
-				return false;
-			}
-			OriginalMaterialInstance->GetEditorOnlyData()->StaticParameters =
+			OriginalEditorOnlyData->StaticParameters =
 				BackupEditorOnlyData->StaticParameters;
 			return true;
 		}
@@ -1028,17 +910,82 @@ namespace
 		}
 	}
 
-	struct FGeneratedLODMetadataValue
+	// What the plugin records on a source Static Mesh for a proxy LOD it
+	// generated. Each feature stores one record under its own
+	// "FoliageBaker.<Feature>LOD" metadata key, written as
+	// "<LODIndex> <MeshSignature>".
+	// The signature tells a later bake whether the LOD at that index still
+	// holds the generated mesh: a LOD the user removed, reimported or replaced
+	// by hand no longer matches and is not treated as generated.
+	struct FGeneratedLODRecord
 	{
-		FName Key = NAME_None;
 		int32 LODIndex = INDEX_NONE;
+		FString MeshSignature;
 	};
 
-	TArray<FGeneratedLODMetadataValue> FindGeneratedLODMetadataAt(
+	// Identifies a mesh by its element counts and vertex positions. UVs are
+	// left out so the signature survives later UV-only edits of the LOD.
+	FString MakeMeshSignature(const FMeshDescription& MeshDescription)
+	{
+		const TVertexAttributesConstRef<FVector3f> VertexPositions =
+			MeshDescription.GetVertexPositions();
+		FXxHash64Builder PositionHash;
+		for (const FVertexID VertexID : MeshDescription.Vertices().GetElementIDs())
+		{
+			const FVector3f Position = VertexPositions[VertexID];
+			PositionHash.Update(&Position, sizeof(Position));
+		}
+		return FString::Printf(
+			TEXT("%d:%d:%016llx"),
+			MeshDescription.Triangles().Num(),
+			MeshDescription.Vertices().Num(),
+			PositionHash.Finalize().Hash);
+	}
+
+	FString WriteGeneratedLODRecord(const FGeneratedLODRecord& Record)
+	{
+		return FString::Printf(
+			TEXT("%d %s"),
+			Record.LODIndex,
+			*Record.MeshSignature);
+	}
+
+	TOptional<FGeneratedLODRecord> ReadGeneratedLODRecord(const FString& Value)
+	{
+		FString LODIndexText;
+		FGeneratedLODRecord Record;
+		if (Value.Split(TEXT(" "), &LODIndexText, &Record.MeshSignature)
+			&& LexTryParseString(Record.LODIndex, *LODIndexText))
+		{
+			return Record;
+		}
+		return TOptional<FGeneratedLODRecord>();
+	}
+
+	bool IsGeneratedLODMetadataKey(const FName Key)
+	{
+		const FString KeyString = Key.ToString();
+		return KeyString.StartsWith(TEXT("FoliageBaker."), ESearchCase::CaseSensitive)
+			&& KeyString.EndsWith(TEXT("LOD"), ESearchCase::CaseSensitive);
+	}
+
+	// Whether the LOD a record names still holds the mesh the plugin generated.
+	bool DoesGeneratedLODRecordMatchMesh(
+		const UStaticMesh& StaticMesh,
+		const FGeneratedLODRecord& Record)
+	{
+		return StaticMesh.IsMeshDescriptionValid(Record.LODIndex)
+			&& MakeMeshSignature(*StaticMesh.GetMeshDescription(Record.LODIndex))
+				== Record.MeshSignature;
+	}
+
+	// The metadata keys of every record that names this LOD index, whether or
+	// not the LOD still holds the generated mesh.
+	TArray<FName> FindGeneratedLODRecordKeysAt(
 		const UStaticMesh& StaticMesh,
 		const int32 LODIndex)
 	{
-		TArray<FGeneratedLODMetadataValue> Result;
+		TArray<FName> Result;
 		const TMap<FName, FString>* ObjectMetadata = FMetaData::GetMapForObject(&StaticMesh);
 		if (!ObjectMetadata)
 		{
@@ -1047,14 +994,15 @@ namespace
 
 		for (const TPair<FName, FString>& Entry : *ObjectMetadata)
 		{
-			const FString KeyString = Entry.Key.ToString();
-			int32 ExistingLODIndex = INDEX_NONE;
-			if (KeyString.StartsWith(TEXT("FoliageBaker."), ESearchCase::CaseSensitive)
-				&& KeyString.EndsWith(TEXT("LOD"), ESearchCase::CaseSensitive)
-				&& LexTryParseString(ExistingLODIndex, *Entry.Value)
-				&& ExistingLODIndex == LODIndex)
+			if (!IsGeneratedLODMetadataKey(Entry.Key))
 			{
-				Result.Add({ Entry.Key, ExistingLODIndex });
+				continue;
+			}
+			const TOptional<FGeneratedLODRecord> Record =
+				ReadGeneratedLODRecord(Entry.Value);
+			if (Record.IsSet() && Record->LODIndex == LODIndex)
+			{
+				Result.Add(Entry.Key);
 			}
 		}
 		return Result;
@@ -1594,15 +1542,22 @@ namespace
 		{
 			if (!Params.RebuildLODMetadataKey.IsNone())
 			{
-				const FString ExistingLODValue = SourceStaticMesh.GetPackage()->GetMetaData().GetValue(
-					&SourceStaticMesh,
-					Params.RebuildLODMetadataKey);
-				int32 ExistingLODIndex = INDEX_NONE;
-				if (LexTryParseString(ExistingLODIndex, *ExistingLODValue)
-					&& ExistingLODIndex > Params.SourceLODIndex
-					&& SourceStaticMesh.IsSourceModelValid(ExistingLODIndex))
+				// Rebake into the LOD this feature generated before, but only
+				// while that LOD still holds the generated mesh. Otherwise the
+				// LOD is no longer this feature's to overwrite and a new LOD is
+				// added instead.
+				const TOptional<FGeneratedLODRecord> ExistingRecord =
+					ReadGeneratedLODRecord(
+						SourceStaticMesh.GetPackage()->GetMetaData().GetValue(
+							&SourceStaticMesh,
+							Params.RebuildLODMetadataKey));
+				if (ExistingRecord.IsSet()
+					&& ExistingRecord->LODIndex > Params.SourceLODIndex
+					&& DoesGeneratedLODRecordMatchMesh(
+						SourceStaticMesh,
+						*ExistingRecord))
 				{
-					OutLODIndex = ExistingLODIndex;
+					OutLODIndex = ExistingRecord->LODIndex;
 					bOutReusingGeneratedLOD = true;
 				}
 			}
@@ -1834,11 +1789,13 @@ void FFoliageBakerAssetTransaction::Rollback()
 
 	// ObjectTools requires a raw-pointer array at this boundary.
 	TArray<UObject*> AssetsToDelete;
+	TArray<TWeakObjectPtr<UObject>> DeletedAssets;
 	for (const TStrongObjectPtr<UObject>& Asset : CreatedAssets)
 	{
 		if (IsValid(Asset.Get()))
 		{
 			AssetsToDelete.Add(Asset.Get());
+			DeletedAssets.Add(Asset.Get());
 		}
 	}
 	CreatedAssets.Reset();
@@ -1846,6 +1803,21 @@ void FFoliageBakerAssetTransaction::Rollback()
 	if (!AssetsToDelete.IsEmpty())
 	{
 		ObjectTools::DeleteObjectsUnchecked(AssetsToDelete);
+	}
+
+	// A baker that still holds a deleted asset keeps the object alive until it
+	// lets go. Move such an object out of its package, so the asset's path is
+	// free again and the next bake does not find the deleted object there.
+	const bool bEvenIfGarbage = true;
+	for (const TWeakObjectPtr<UObject>& DeletedAsset : DeletedAssets)
+	{
+		if (const TObjectPtr<UObject> HeldAsset = DeletedAsset.Get(bEvenIfGarbage))
+		{
+			HeldAsset->Rename(
+				nullptr,
+				GetTransientPackage(),
+				REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+		}
 	}
 
 	ObjectSnapshots.Reset();
@@ -2191,13 +2163,6 @@ TStrongObjectPtr<UTexture2D> FFoliageBakerAssetBuilder::CreateTextureAsset(
 			Package.Get(),
 			*AssetName,
 			PersistentAssetFlags));
-		if (!Texture)
-		{
-			OutError = FString::Printf(
-				TEXT("Could not create Texture2D %s."),
-				*AssetName);
-			return nullptr;
-		}
 		AssetTransaction.Track(*Texture);
 	}
 	else
@@ -2322,27 +2287,10 @@ TStrongObjectPtr<UMaterialInstanceConstant>
 			Package.Get(),
 			*AssetName,
 			PersistentAssetFlags));
-		if (!MaterialInstance)
-		{
-			OutError = FString::Printf(TEXT("Could not create Material Instance Constant %s."), *ObjectPath);
-			return nullptr;
-		}
 		AssetTransaction.Track(*MaterialInstance);
-		if (!EnsureMaterialInstanceEditorOnlyData(
-				*MaterialInstance,
-				OutError))
-		{
-			return nullptr;
-		}
 	}
 	else
 	{
-		if (!EnsureMaterialInstanceEditorOnlyData(
-				*MaterialInstance,
-				OutError))
-		{
-			return nullptr;
-		}
 		if (!AssetTransaction.Snapshot(*MaterialInstance, OutError))
 		{
 			return nullptr;
@@ -2355,7 +2303,9 @@ TStrongObjectPtr<UMaterialInstanceConstant>
 		BuildOwnedMaterialParameterNames(Params);
 	FOwnedMaterialParameterNames ParameterNamesToReplace =
 		ReadOwnedMaterialParameterNames(*MaterialInstance);
-	// Current names clean legacy assets; metadata also finds parameters renamed since the previous bake.
+	// The record lists what the previous bake wrote into this instance. Those
+	// overrides are cleared even when this bake no longer writes them, for example
+	// after an option was turned off or another feature baked into the same instance.
 	ParameterNamesToReplace.Append(CurrentOwnedParameterNames);
 	MaterialInstance->PreEditChange(nullptr);
 	MaterialInstance->SetParentEditorOnly(&TemplateMaterialInstance, false);
@@ -2506,11 +2456,6 @@ TStrongObjectPtr<UStaticMesh>
 			Package.Get(),
 			*AssetName,
 			PersistentAssetFlags));
-		if (!ProxyMesh)
-		{
-			OutError = FString::Printf(TEXT("Could not create StaticMesh %s."), *AssetName);
-			return nullptr;
-		}
 		AssetTransaction.Track(*ProxyMesh);
 	}
 	else
@@ -2598,6 +2543,34 @@ bool FFoliageBakerAssetBuilder::ValidateSourceMeshOutputTarget(
 	return ResolveSourceLODTarget(SourceStaticMesh, Params, OutputLODIndex, bReusingGeneratedLOD, OutError);
 }
 
+bool FFoliageBakerAssetBuilder::IsGeneratedSourceMeshLOD(
+	const UStaticMesh& StaticMesh,
+	const int32 LODIndex)
+{
+	const TMap<FName, FString>* ObjectMetadata =
+		FMetaData::GetMapForObject(&StaticMesh);
+	if (!ObjectMetadata)
+	{
+		return false;
+	}
+	for (const TPair<FName, FString>& Entry : *ObjectMetadata)
+	{
+		if (!IsGeneratedLODMetadataKey(Entry.Key))
+		{
+			continue;
+		}
+		const TOptional<FGeneratedLODRecord> Record =
+			ReadGeneratedLODRecord(Entry.Value);
+		if (Record.IsSet()
+			&& Record->LODIndex == LODIndex
+			&& DoesGeneratedLODRecordMatchMesh(StaticMesh, *Record))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	UStaticMesh& SourceStaticMesh,
 	FFoliageBakerAssetTransaction& AssetTransaction,
@@ -2623,11 +2596,16 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	{
 		PreservedBounds = SourceStaticMesh.GetExtendedBounds();
 	}
-	const bool bReplacingLOD =
-		Params.OutputMode == EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD;
+	// The target LOD already exists and its mesh is overwritten: either the
+	// user chose a LOD to replace, or this feature rebakes into the LOD it
+	// generated before. Both leave the old LOD's material slots and ownership
+	// record behind unless they are cleaned up.
+	const bool bOverwritingLOD =
+		Params.OutputMode == EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD
+		|| bReusingGeneratedLOD;
 	TSet<int32> ReplacedLODMaterialIndices;
 	TSet<int32> OtherLODMaterialIndices;
-	if (bReplacingLOD)
+	if (bOverwritingLOD)
 	{
 		for (int32 LODIndex = 0;
 			LODIndex < SourceStaticMesh.GetNumSourceModels();
@@ -2644,21 +2622,21 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	const bool bTrackGeneratedLOD =
 		OutLODIndex > 0
 		&& !Params.RebuildLODMetadataKey.IsNone();
-	const TArray<FGeneratedLODMetadataValue> ReplacedLODMetadata =
-		bReplacingLOD
-		? FindGeneratedLODMetadataAt(SourceStaticMesh, OutLODIndex)
-		: TArray<FGeneratedLODMetadataValue>();
+	const TArray<FName> ReplacedLODRecordKeys =
+		bOverwritingLOD
+		? FindGeneratedLODRecordKeysAt(SourceStaticMesh, OutLODIndex)
+		: TArray<FName>();
 	if (bTrackGeneratedLOD)
 	{
 		AssetTransaction.SnapshotMetadata(
 			SourceStaticMesh,
 			Params.RebuildLODMetadataKey);
 	}
-	for (const FGeneratedLODMetadataValue& MetadataValue : ReplacedLODMetadata)
+	for (const FName ReplacedLODRecordKey : ReplacedLODRecordKeys)
 	{
 		AssetTransaction.SnapshotMetadata(
 			SourceStaticMesh,
-			MetadataValue.Key);
+			ReplacedLODRecordKey);
 	}
 
 	TObjectPtr<UAssetEditorSubsystem> AssetEditorSubsystem = GEditor
@@ -2739,7 +2717,7 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	ConfigureProxySourceModel(
 		SourceStaticMesh,
 		OutLODIndex,
-		Params.OutputMode == EFoliageBakerMeshAssetOutputMode::ReplaceSourceMeshLOD || bReusingGeneratedLOD,
+		bOverwritingLOD,
 		Params.bRecomputeNormals,
 		Params.bRecomputeTangents,
 		Params.BaseLODModel);
@@ -2755,7 +2733,7 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 			InstalledMeshDescription,
 			MaterialIndex);
 	}
-	if (bReplacingLOD)
+	if (bOverwritingLOD)
 	{
 		// Remove only slots owned exclusively by the old target LOD.
 		RemoveReplacedLODExclusiveMaterialSlots(
@@ -2771,21 +2749,25 @@ bool FFoliageBakerAssetBuilder::InstallMeshDescriptionAsSourceMeshLOD(
 	}
 	SourceStaticMesh.MarkPackageDirty();
 
-	if (bReplacingLOD)
+	if (bOverwritingLOD)
 	{
 		// Clear previous feature ownership before assigning the replacement.
 		FMetaData& Metadata = SourceStaticMesh.GetPackage()->GetMetaData();
-		for (const FGeneratedLODMetadataValue& MetadataValue : ReplacedLODMetadata)
+		for (const FName ReplacedLODRecordKey : ReplacedLODRecordKeys)
 		{
-			Metadata.RemoveValue(&SourceStaticMesh, MetadataValue.Key);
+			Metadata.RemoveValue(&SourceStaticMesh, ReplacedLODRecordKey);
 		}
 	}
 	if (bTrackGeneratedLOD)
 	{
+		FGeneratedLODRecord Record;
+		Record.LODIndex = OutLODIndex;
+		Record.MeshSignature = MakeMeshSignature(
+			*SourceStaticMesh.GetMeshDescription(OutLODIndex));
 		SourceStaticMesh.GetPackage()->GetMetaData().SetValue(
 			&SourceStaticMesh,
 			Params.RebuildLODMetadataKey,
-			*LexToString(OutLODIndex));
+			*WriteGeneratedLODRecord(Record));
 	}
 
 	ReopenSourceMeshEditor();

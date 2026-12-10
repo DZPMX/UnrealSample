@@ -26,6 +26,7 @@ public class FoliageBakerEditorCommon : ModuleRules
 				"MessageLog",
 				"Slate",
 				"SlateCore",
+				"StaticMeshEditor",
 				"UnrealEd",
 				"PropertyEditor",
 			}

@@ -463,7 +463,9 @@ FFoliageBakerEditorModule::GetDataBakePanel() const
 
 void FFoliageBakerEditorModule::EnsureProxyMeshQueue()
 {
-	FFoliageBakerFeatureTool::EnsureTransientSettings(ProxyMeshQueue);
+	FFoliageBakerFeatureTool::EnsureTransientSettings(
+		ProxyMeshQueue,
+		FName(TEXT("FoliageBakerSourceMeshQueue")));
 }
 
 UFoliageBakerSourceMeshQueue& FFoliageBakerEditorModule::GetProxyMeshQueue()

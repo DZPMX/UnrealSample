@@ -32,6 +32,14 @@ namespace
 	namespace PRTShadow = UE::FoliageBaker::PRTShadow;
 	namespace MultiBillboardLayout = UE::FoliageBaker::Cards::MultiBillboardLayout;
 
+	bool UsesSinglePlaneOneViewBillboard(
+		const UFoliageBakerCardsSettings& Request)
+	{
+		return Request.Mode == EFoliageBakerCardMode::Billboard
+			&& Request.BillboardMode
+				== EFoliageBakerBillboardMode::SinglePlane;
+	}
+
 	bool UsesSinglePlaneTwoViewsBillboard(
 		const UFoliageBakerCardsSettings& Request)
 	{
@@ -43,6 +51,16 @@ namespace
 	bool UsesMultiBillboard(const UFoliageBakerCardsSettings& Request)
 	{
 		return Request.Mode == EFoliageBakerCardMode::MultiBillboard;
+	}
+
+	// Billboard atlases store normals in each capture's Facing/Right/Up frame.
+	// The billboard material turns that frame toward the camera, so the stored
+	// normal does not depend on which local axis the capture looked along.
+	// The other card modes are not rotated at runtime and keep object-space
+	// normals.
+	bool StoresNormalsInCaptureFrame(const UFoliageBakerCardsSettings& Request)
+	{
+		return Request.Mode == EFoliageBakerCardMode::Billboard;
 	}
 
 	int32 GetDesiredCardUVChannelCount(const UFoliageBakerCardsSettings& Request)
@@ -418,8 +436,13 @@ namespace
 		OutData.ProxyResult.SourceArea = SourceArea;
 		OutData.ProxyResult.CoveredArea = SourceArea;
 
+		// Capture Axis is a setting of Single Plane - One View only. Two Views
+		// and MultiBillboard always capture from local +X, whatever value the
+		// hidden setting still holds.
 		const FVector PrimaryCaptureNormal =
-			ResolveSingleCaptureNormal(EditorSettings.SingleCaptureAxis);
+			UsesSinglePlaneOneViewBillboard(EditorSettings)
+				? ResolveSingleCaptureNormal(EditorSettings.SingleCaptureAxis)
+				: FVector::ForwardVector;
 		if (UsesMultiBillboard(EditorSettings))
 		{
 			const double PositionTolerance = FMath::Max(
@@ -702,7 +725,7 @@ namespace
 				const UE::FoliageBaker::ProjectedAtlasBake::FPolicy CropPolicy =
 					BuildCardAtlasPolicy(
 						CropOutputSelection,
-						UsesSinglePlaneTwoViewsBillboard(EditorSettings));
+						StoresNormalsInCaptureFrame(EditorSettings));
 				UE::FoliageBaker::ProjectedAtlasBake::FTargetDensityAlphaCropStats
 					TargetDensityCropStats;
 				if (!UE::FoliageBaker::ProjectedAtlasBake::BuildTargetDensityAlphaAwareTileCrops(
@@ -735,7 +758,7 @@ namespace
 				ProjectedAtlasBake::FResult CropResult;
 				if (!ProjectedAtlasBake::Bake(
 						MakeAtlasInputs(),
-						BuildCardAtlasPolicy(CropOutputSelection, UsesSinglePlaneTwoViewsBillboard(EditorSettings)),
+						BuildCardAtlasPolicy(CropOutputSelection, StoresNormalsInCaptureFrame(EditorSettings)),
 						CropResult,
 						OutError))
 				{
@@ -780,7 +803,7 @@ namespace
 		}
 
 		ProjectedAtlasBake::FPolicy AtlasPolicy = BuildCardAtlasPolicy(
-			OutData.OutputSelection, UsesSinglePlaneTwoViewsBillboard(EditorSettings));
+			OutData.OutputSelection, StoresNormalsInCaptureFrame(EditorSettings));
 		PRTShadow::FBaker ShadowBaker;
 		if (EditorSettings.bBakePRTShadowTex)
 		{
@@ -1118,7 +1141,7 @@ namespace
 			: UsesMultiBillboard(Request)
 				? TEXT("connected leaf components clustered in source-local 3D space, then split into parallel fixed-axis depth layers inside every cluster")
 				: UsesSinglePlaneTwoViewsBillboard(Request)
-					? TEXT("primary selected axis plus a second local horizontal axis rotated +90 degrees, one baked side per view")
+					? TEXT("local +X plus a second local horizontal axis rotated +90 degrees, one baked side per view")
 					: TEXT("one selected axis, one baked side");
 
 		const FString ClassificationDetails = UsesMultiBillboard(Request)
@@ -1271,7 +1294,7 @@ namespace
 			FString::Printf(
 				TEXT("%s, RG=octahedral %s, B=trunk 0.5 (128), leaf 1 (255), A=shared fixed-frame WPO bounds linear depth (near 1, far 0, uncovered 0.5)"),
 				*NormalAtlasPath,
-				UsesSinglePlaneTwoViewsBillboard(Request)
+				StoresNormalsInCaptureFrame(Request)
 					? TEXT("per-view capture-frame normal")
 					: TEXT("object/local-space normal")));
 		Report.Add(

@@ -24,7 +24,9 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerBakeStaticSwitchOverride
 };
 
 /**
- * Owns transient child material instances used to override Global static
+ * Holds the material each referenced material slot of the source mesh is baked
+ * with: the slot's material, the engine's default surface material for an empty
+ * slot, or a transient child material instance that overrides Global static
  * switches without modifying any source material asset.
  */
 class FOLIAGEBAKERCORE_API FFoliageBakerBakeMaterialOverrideSet final
@@ -37,11 +39,12 @@ public:
 		TConstArrayView<FFoliageBakerBakeStaticSwitchOverride> InStaticSwitchOverrides,
 		FString& OutError);
 
+	/** The material to bake with for one of the material slots given to Build. */
 	TStrongObjectPtr<UMaterialInterface> ResolveMaterial(int32 MaterialIndex) const;
 	FString BuildReportDetails() const;
 
 private:
-	TMap<int32, TStrongObjectPtr<UMaterialInterface>> OverriddenMaterialsByIndex;
+	TMap<int32, TStrongObjectPtr<UMaterialInterface>> BakeMaterialsByIndex;
 	bool bEnabled = false;
 	TArray<FFoliageBakerBakeStaticSwitchOverride> StaticSwitchOverrides;
 	int32 ReferencedMaterialCount = 0;
@@ -137,7 +140,6 @@ public:
 	 * RetainedSourceTriangleIndices, matching GPU primitive rejection semantics.
 	 */
 	static bool EvaluateFixedFrameWorldPositionOffset(
-		const UStaticMesh& SourceStaticMesh,
 		const FBoxSphereBounds& PrimitiveBounds,
 		const TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>& SourceTriangles,
 		const FFoliageBakerBakeMaterialOverrideSet& BakeMaterialOverrides,

@@ -93,6 +93,11 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyPreviewData
 	FBox Bounds = FBox(EForceInit::ForceInit);
 	TWeakObjectPtr<UStaticMesh> SourceStaticMesh;
 	int32 SourceLODIndex = 0;
+	// Element counts of the source LOD when it was analyzed. The analysis
+	// refers to triangles by ID, so it only fits a mesh that still has them.
+	int32 SourceTriangleCount = 0;
+	int32 SourceVertexCount = 0;
+	int32 SourceVertexInstanceCount = 0;
 	int32 RootNodeID = INDEX_NONE;
 	double SkeletonCellSize = 0.0;
 	int32 WoodVolumeComponentCount = 0;
@@ -105,8 +110,14 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyAnalysisResult
 {
 	bool bSucceeded = false;
 	int32 BranchCount = 0;
+	// Skeleton voxels that are not connected to the trunk root. They get no
+	// branch: wood that does not touch the trunk has no skeleton of its own.
+	int32 UnrootedSkeletonVoxelCount = 0;
 	TSharedPtr<FFoliageBakerTreeHierarchyPreviewData> PreviewData;
 	FString Report;
+	// Set when the analysis succeeded but a large share of the skeleton is not
+	// connected to the trunk root, so part of the tree has no branch.
+	FString Warning;
 };
 
 struct FOLIAGEBAKERCORE_API FFoliageBakerLeafOwnershipResolveResult
@@ -129,6 +140,10 @@ struct FOLIAGEBAKERCORE_API FFoliageBakerWindDataBakeResult
 	FString PivotPositionTexturePath;
 	FString PivotAxisTexturePath;
 	FString Report;
+	// Set when this bake changed the range of an existing PivAxis texture, so
+	// the AxisRangeCm of a material that uses it, and that this bake did not
+	// update, is now out of date.
+	FString Warning;
 };
 
 class FOLIAGEBAKERCORE_API FFoliageBakerTreeHierarchyBaker final
@@ -153,4 +168,18 @@ public:
 		int32 SourceLODIndex,
 		const FFoliageBakerTreeHierarchyPreviewData& AnalysisData,
 		const TArray<FFoliageBakerResolvedLeafCluster>& ResolvedLeafClusters);
+
+	// Whether the analyzed Static Mesh still exists and its analyzed LOD still
+	// has the element counts it had at analysis time. When it does not, the
+	// triangle IDs the analysis holds no longer fit the mesh.
+	static bool IsAnalysisCurrent(
+		const FFoliageBakerTreeHierarchyPreviewData& AnalysisData);
+
+	// Whether Point lies in the UV triangle A B C. The tolerance scales with
+	// the triangle's area, so it is equally strict for small and large ones.
+	static bool IsPointInsideUVTriangle(
+		const FVector2f& Point,
+		const FVector2f& A,
+		const FVector2f& B,
+		const FVector2f& C);
 };

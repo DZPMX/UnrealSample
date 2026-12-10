@@ -9,6 +9,7 @@
 #include "Editor.h"
 #include "Engine/StaticMesh.h"
 #include "IDetailCustomization.h"
+#include "IDetailPropertyRow.h"
 #include "IDetailsView.h"
 #include "Logging/MessageLog.h"
 #include "Materials/MaterialInstanceConstant.h"
@@ -19,6 +20,7 @@
 #include "Misc/UObjectToken.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
+#include "PropertyHandle.h"
 #include "ScopedTransaction.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -36,12 +38,14 @@ namespace
 	// units, before it scrolls. Keeps the feature settings below it on screen.
 	constexpr float SourceMeshQueueListMaxHeight = 160.0f;
 
-	class FFoliageBakerCategoryOrderCustomization final : public IDetailCustomization
+	// The details layout every Proxy Bake settings class shares: the category
+	// order, and a reset arrow on each parameter.
+	class FFoliageBakerSettingsDetailsCustomization final : public IDetailCustomization
 	{
 	public:
 		static TSharedRef<IDetailCustomization> MakeInstance()
 		{
-			return MakeShared<FFoliageBakerCategoryOrderCustomization>();
+			return MakeShared<FFoliageBakerSettingsDetailsCustomization>();
 		}
 
 		virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override
@@ -50,6 +54,42 @@ namespace
 			DetailBuilder.EditCategory(TEXT("Feature")).SetSortOrder(1);
 			DetailBuilder.EditCategory(TEXT("Asset")).SetSortOrder(2);
 			DetailBuilder.EditCategory(TEXT("Material")).SetSortOrder(3);
+
+			// The details view never offers its reset arrow for a config
+			// property, and every parameter here is one. So each row gets the
+			// arrow explicitly: shown while the value differs from the class
+			// default, and restoring that default when clicked.
+			const FResetToDefaultOverride ResetToClassDefault =
+				FResetToDefaultOverride::Create(
+					FIsResetToDefaultVisible::CreateLambda(
+						[](TSharedPtr<IPropertyHandle> PropertyHandle)
+						{
+							return PropertyHandle->DiffersFromDefault();
+						}),
+					FResetToDefaultHandler::CreateLambda(
+						[](TSharedPtr<IPropertyHandle> PropertyHandle)
+						{
+							PropertyHandle->ResetToDefault();
+						}));
+			const TObjectPtr<UClass> SettingsClass = DetailBuilder.GetBaseClass();
+			for (TFieldIterator<FProperty> PropertyIt(SettingsClass.Get());
+				PropertyIt;
+				++PropertyIt)
+			{
+				if (!PropertyIt->HasAnyPropertyFlags(CPF_Edit))
+				{
+					continue;
+				}
+				// The layout builder returns no row for a property this panel
+				// does not show.
+				if (IDetailPropertyRow* PropertyRow =
+						DetailBuilder.EditDefaultProperty(DetailBuilder.GetProperty(
+							PropertyIt->GetFName(),
+							PropertyIt->GetOwnerClass())))
+				{
+					PropertyRow->OverrideResetToDefault(ResetToClassDefault);
+				}
+			}
 		}
 	};
 
@@ -165,18 +205,19 @@ TSharedRef<FFoliageBakerFeatureController> FFoliageBakerFeatureController::Creat
 	Impl->DetailsView->RegisterInstancedCustomPropertyLayout(
 		Feature.Settings->GetClass(),
 		FOnGetDetailCustomizationInstance::CreateStatic(
-			&FFoliageBakerCategoryOrderCustomization::MakeInstance));
+			&FFoliageBakerSettingsDetailsCustomization::MakeInstance));
 	Impl->DetailsView->SetObject(Feature.Settings.Get());
-	// Every edit is written to the settings class's config section, so the
+	// Every edit is written to the settings object's config section, so the
 	// panel reopens with the values last used, also in the next editor session.
 	Impl->DetailsView->OnFinishedChangingProperties().AddLambda(
 		[Settings = Feature.Settings](const FPropertyChangedEvent& PropertyChangedEvent)
 		{
 			(void)PropertyChangedEvent;
-			Settings->SaveConfig();
+			FFoliageBakerFeatureTool::SaveSettings(*Settings);
 		});
 
 	const TWeakPtr<FFoliageBakerFeatureControllerState> WeakState = Impl->State;
+	const TWeakPtr<IDetailsView> WeakDetailsView = Impl->DetailsView;
 
 	Impl->Widget = SNew(SVerticalBox)
 		+ SVerticalBox::Slot()
@@ -212,6 +253,39 @@ TSharedRef<FFoliageBakerFeatureController> FFoliageBakerFeatureController::Creat
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 8.0f, 0.0f)
+				[
+					SNew(SBox)
+					.MinDesiredHeight(32.0f)
+					[
+						SNew(SButton)
+						.HAlign(HAlign_Center)
+						.VAlign(VAlign_Center)
+						.ContentPadding(FMargin(16.0f, 6.0f))
+						.Text(LOCTEXT("ResetParametersButton", "Reset Parameters"))
+						.ToolTipText(LOCTEXT(
+							"ResetParametersTooltip",
+							"Restore every parameter of this panel to its default value and save that. The Source Meshes queue and the other panels are not changed. Undo with Ctrl+Z."))
+						.OnClicked_Lambda([WeakState, WeakDetailsView]()
+						{
+							if (const TSharedPtr<FFoliageBakerFeatureControllerState> State =
+								WeakState.Pin())
+							{
+								FFoliageBakerFeatureTool::ResetSettingsToDefaults(
+									*State->Feature.Settings);
+							}
+							if (const TSharedPtr<IDetailsView> DetailsView =
+								WeakDetailsView.Pin())
+							{
+								DetailsView->ForceRefresh();
+							}
+							return FReply::Handled();
+						})
+					]
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
 				[
 					SNew(SBox)
 					.MinDesiredWidth(188.0f)
@@ -239,7 +313,8 @@ TSharedRef<FFoliageBakerFeatureController> FFoliageBakerFeatureController::Creat
 							{
 								FFoliageBakerFeatureTool::RunProxyBake(
 									State->Feature,
-									FFoliageBakerBatchOutputChoices());
+									FFoliageBakerBatchOutputChoices(),
+									TOptional<EFoliageBakerAssetIssueResponse>());
 							}
 							return FReply::Handled();
 						})
@@ -264,6 +339,65 @@ TSharedRef<SWidget> FFoliageBakerFeatureController::GetWidget() const
 {
 	check(Impl && Impl->Widget.IsValid());
 	return Impl->Widget.ToSharedRef();
+}
+
+void FFoliageBakerFeatureTool::LoadSettings(UObject& Settings)
+{
+	// The engine builds a PerObjectConfig object from the values set in code
+	// and the object's own config section. It does not copy the config values
+	// of the class default object, which is where the project's defaults from
+	// the class's config section are. So start from the class defaults and
+	// apply the object's saved section over them.
+	const TObjectPtr<const UObject> ClassDefaults =
+		Settings.GetClass()->GetDefaultObject();
+	for (TFieldIterator<FProperty> PropertyIt(Settings.GetClass());
+		PropertyIt;
+		++PropertyIt)
+	{
+		if (PropertyIt->HasAnyPropertyFlags(CPF_Config))
+		{
+			PropertyIt->CopyCompleteValue_InContainer(
+				&Settings,
+				ClassDefaults.Get());
+		}
+	}
+	Settings.LoadConfig();
+}
+
+void FFoliageBakerFeatureTool::SaveSettings(UObject& Settings)
+{
+	// SaveConfig would by default also copy the saved values into the class
+	// default object. That object has to keep the defaults: Reset
+	// restores from it and the details view compares against it.
+	const bool bAllowCopyToDefaultObject = false;
+	Settings.SaveConfig(CPF_Config, nullptr, GConfig, bAllowCopyToDefaultObject);
+}
+
+void FFoliageBakerFeatureTool::ResetSettingsToDefaults(
+	UObject& Settings,
+	const TConstArrayView<FName> KeptPropertyNames)
+{
+	const FScopedTransaction Transaction(LOCTEXT(
+		"ResetSettingsTransaction",
+		"Reset Foliage Baker Parameters"));
+	Settings.Modify();
+	const TObjectPtr<const UObject> ClassDefaults =
+		Settings.GetClass()->GetDefaultObject();
+	for (TFieldIterator<FProperty> PropertyIt(Settings.GetClass());
+		PropertyIt;
+		++PropertyIt)
+	{
+		// Only what the panel shows for editing is a parameter. Properties the
+		// tool sets itself, such as a card panel's mode, are not CPF_Edit.
+		if (PropertyIt->HasAnyPropertyFlags(CPF_Edit)
+			&& !KeptPropertyNames.Contains(PropertyIt->GetFName()))
+		{
+			PropertyIt->CopyCompleteValue_InContainer(
+				&Settings,
+				ClassDefaults.Get());
+		}
+	}
+	SaveSettings(Settings);
 }
 
 TSharedRef<SWidget> FFoliageBakerFeatureTool::CreateSourceMeshQueuePanel(
@@ -439,7 +573,8 @@ FText FFoliageBakerFeatureTool::GetBakeBlocker(
 
 FFoliageBakerProxyBakeBatchResult FFoliageBakerFeatureTool::RunProxyBake(
 	const FFoliageBakerProxyFeature& Feature,
-	const FFoliageBakerBatchOutputChoices& PresetChoices)
+	const FFoliageBakerBatchOutputChoices& PresetChoices,
+	const TOptional<EFoliageBakerAssetIssueResponse>& AssetIssueResponse)
 {
 	FFoliageBakerProxyBakeBatchResult BatchResult;
 	const FText ResultLogPage = FText::Format(
@@ -473,8 +608,63 @@ FFoliageBakerProxyBakeBatchResult FFoliageBakerFeatureTool::RunProxyBake(
 		return BatchResult;
 	}
 
-	const TArray<TStrongObjectPtr<UStaticMesh>> StaticMeshes =
+	const TArray<TStrongObjectPtr<UStaticMesh>> QueuedStaticMeshes =
 		GetUniqueQueuedStaticMeshes(*Feature.MeshQueue);
+
+	// The asset pre-check comes first: every queued mesh is checked before any
+	// output is settled or baked.
+	const FFoliageBakerAssetPrecheckOutcome Precheck =
+		FFoliageBakerAssetPrecheck::RunBeforeBake(
+			QueuedStaticMeshes,
+			AssetIssueResponse);
+	if (Precheck.bCancelled)
+	{
+		// The user closed the pre-check dialog: nothing was changed or baked.
+		BatchResult.bCancelled = true;
+		return BatchResult;
+	}
+
+	TArray<TSharedRef<FTokenizedMessage>> FixMessages;
+	for (const FFoliageBakerAssetIssue& FixedIssue : Precheck.FixedIssues)
+	{
+		FixMessages.Add(MakeMeshResultMessage(
+			EMessageSeverity::Info,
+			*FixedIssue.StaticMesh,
+			FText::Format(
+				LOCTEXT(
+					"AssetIssueFixed",
+					"asset pre-check applied a fix: {0}"),
+				FixedIssue.Fix)));
+	}
+	ResultMessages.Append(FixMessages);
+
+	// A mesh the pre-check left with an issue is not baked.
+	TArray<TStrongObjectPtr<UStaticMesh>> StaticMeshes;
+	StaticMeshes.Reserve(QueuedStaticMeshes.Num());
+	for (const TStrongObjectPtr<UStaticMesh>& QueuedStaticMesh :
+		QueuedStaticMeshes)
+	{
+		const FString IssueDescription =
+			FFoliageBakerAssetPrecheck::DescribeIssues(
+				Precheck.RemainingIssues,
+				*QueuedStaticMesh);
+		if (IssueDescription.IsEmpty())
+		{
+			StaticMeshes.Add(QueuedStaticMesh);
+			continue;
+		}
+		FFoliageBakerProxyBakeMeshResult& MeshResult =
+			BatchResult.MeshResults.AddDefaulted_GetRef();
+		MeshResult.StaticMesh = QueuedStaticMesh;
+		MeshResult.Report = FString::Printf(
+			TEXT("failed: asset pre-check: %s"),
+			*IssueDescription);
+		ResultMessages.Add(MakeMeshResultMessage(
+			EMessageSeverity::Error,
+			*QueuedStaticMesh,
+			FText::FromString(MeshResult.Report)));
+	}
+
 	const FFoliageBakerProxyPreflightRequest PreflightRequest =
 		Feature.BuildPreflightRequest();
 
@@ -498,8 +688,21 @@ FFoliageBakerProxyBakeBatchResult FFoliageBakerFeatureTool::RunProxyBake(
 		if (PreflightStatus == EFoliageBakerProxyPreflightStatus::Cancelled)
 		{
 			// The user closed an output dialog: nothing was baked or written.
+			// Fixes the asset pre-check already applied stay, so the log
+			// still lists them.
 			BatchResult.bCancelled = true;
 			BatchResult.MeshResults.Reset();
+			if (!FixMessages.IsEmpty())
+			{
+				PublishResults(
+					ResultLogPage,
+					FixMessages,
+					FText::Format(
+						LOCTEXT(
+							"BakeCancelledAfterFixes",
+							"{0} bake cancelled. The asset pre-check fixes stay applied."),
+						Feature.DisplayName));
+			}
 			return BatchResult;
 		}
 		if (PreflightStatus == EFoliageBakerProxyPreflightStatus::Failed)
@@ -589,7 +792,7 @@ FFoliageBakerProxyBakeBatchResult FFoliageBakerFeatureTool::RunProxyBake(
 				"{0}: baked {1} of {2} {2}|plural(one=Static Mesh,other=Static Meshes)."),
 			Feature.DisplayName,
 			BakedCount,
-			StaticMeshes.Num()));
+			QueuedStaticMeshes.Num()));
 	return BatchResult;
 }
 

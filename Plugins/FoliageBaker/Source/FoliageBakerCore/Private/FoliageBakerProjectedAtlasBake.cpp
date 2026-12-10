@@ -161,7 +161,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		{
 			const FInputs& Inputs;
 			const FPolicy& Policy;
-			const TArray<FStaticMaterial>& SourceMaterials;
 			const FString& DiagnosticName;
 			FResult& OutResult;
 			FStats& Stats;
@@ -212,37 +211,12 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 
 			for (const int32 MaterialIndex : MaterialIndices)
 			{
-				if (!Context.SourceMaterials.IsValidIndex(MaterialIndex)
-					&& Policy.InvalidMaterialPolicy == EInvalidMaterialPolicy::Fail)
-				{
-					Context.OutError = FString::Printf(
-						TEXT("%s references invalid material index %d on plane %d (%s)."),
-						*Context.DiagnosticName,
-						MaterialIndex,
-						PlaneInfo.SourcePlaneIndex,
-						bBackSide ? TEXT("back") : TEXT("front"));
-					return false;
-				}
-
 				FFoliageBakerDepthCorrectTileMaterialInput& MaterialInput =
 					TileRequest.Materials.AddDefaulted_GetRef();
 				MaterialInput.MeshDescription = MakeUnique<FMeshDescription>();
 				MaterialInput.MaterialInterface =
 					Inputs.BakeMaterialOverrides.ResolveMaterial(
 						MaterialIndex);
-				if (!MaterialInput.MaterialInterface)
-				{
-					MaterialInput.MaterialInterface.Reset(
-						Context.SourceMaterials.IsValidIndex(MaterialIndex)
-							? Context.SourceMaterials[MaterialIndex]
-								.MaterialInterface.Get()
-							: nullptr);
-				}
-				if (!MaterialInput.MaterialInterface)
-				{
-					MaterialInput.MaterialInterface.Reset(
-						UMaterial::GetDefaultMaterial(MD_Surface));
-				}
 
 				ProjectedMaterialBake::FPlaneSideBakeParams ProjectedBakeParams;
 				ProjectedBakeParams.CaptureRayDirection = CaptureRayDirection;
@@ -514,7 +488,6 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		OutError.Reset();
 
 		const FString DiagnosticName = GetDiagnosticName(Policy);
-		const UStaticMesh& SourceStaticMesh = Inputs.SourceStaticMesh;
 		const TArray<PlaneCover::FSourceTriangle>& Triangles = Inputs.Triangles;
 		const TArray<PlaneCover::FPlaneProxyPlaneInfo>& PlaneInfos = Inputs.PlaneInfos;
 		const PlaneCover::FPlaneProxyMeshStats& ProxyStats = Inputs.ProxyStats;
@@ -600,13 +573,9 @@ namespace UE::FoliageBaker::ProjectedAtlasBake
 		AtlasCoverage.Init(false, AtlasPixelCount);
 		TBitArray<> NormalCoverage;
 		NormalCoverage.Init(false, AtlasPixelCount);
-		const TArray<FStaticMaterial>& SourceMaterials =
-			SourceStaticMesh.GetStaticMaterials();
-
 		FAtlasBakeContext Context{
 			Inputs,
 			Policy,
-			SourceMaterials,
 			DiagnosticName,
 			OutResult,
 			Stats,

@@ -12,22 +12,31 @@ class UMaterialInstanceConstant;
 /**
  * Settings shared by every proxy bake tool (Cards, BillboardClouds and Impostor):
  * source LOD, atlas resolution, texture outputs, asset naming and the parent
- * material contract. Each tool's subclass owns its config section. Generated
- * asset names are built only from the prefixes and suffixes configured here,
- * so every tool generates the same names by default. The tool panel saves
- * every edit to the config section, so the panel reopens with the values last
- * used.
+ * material contract. Generated asset names are built only from the prefixes
+ * and suffixes configured here, so every tool generates the same names by
+ * default.
+ *
+ * PerObjectConfig: each tool panel edits one named settings object, which
+ * loads and saves its own config section, so the panel reopens with the
+ * values last used. The class default object is never saved to, so it keeps
+ * the defaults: the values set in code plus the project's defaults from the
+ * class's config section. The panel's Reset restores from it, and the details
+ * view compares against it for its per-property reset arrows.
  *
  * ConfigDoNotCheckDefaults: without it SaveConfig does not write a property
  * declared in a base class while its value equals the C++ default, so a
  * project Default ini value for that property would return next session.
  */
-UCLASS(Abstract, BlueprintType, config = EditorPerProjectUserSettings, ConfigDoNotCheckDefaults, Transient)
+UCLASS(Abstract, BlueprintType, config = EditorPerProjectUserSettings, PerObjectConfig, ConfigDoNotCheckDefaults, Transient)
 class FOLIAGEBAKEREDITORCOMMON_API UFoliageBakerProxyBakeSettings : public UObject
 {
 	GENERATED_BODY()
 
 public:
+	// Undo and redo change the values without going through the panel, so the
+	// restored values are saved here.
+	virtual void PostEditUndo() override;
+
 	UPROPERTY(config, EditAnywhere, Category = "Mesh", meta = (ClampMin = "0", ClampMax = "7", DisplayName = "Source LOD Index", ToolTip = "Source Static Mesh LOD used for geometry extraction, projected bounds, material baking, and shared depth encoding. Every queued mesh must contain this LOD."))
 	int32 SourceLODIndex = 0;
 
@@ -47,7 +56,7 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Feature|Texture|Outputs", meta = (DisplayName = "Bake Base Color / Alpha Mask", ToolTip = "RGB stores BaseColor. A stores the source masked-shader coverage: background 0, visible surface 1."))
 	bool bBakeBaseColorAlphaMask = true;
 
-	UPROPERTY(config, EditAnywhere, Category = "Feature|Texture|Outputs", meta = (DisplayName = "Bake Normal / Mask / Depth", ToolTip = "RG: octahedral normal in object space (Two Views Billboard: in each capture's Facing/Right/Up frame). B: trunk 0.5 or leaf 1. A: linear depth, near 1, far 0, uncovered 0.5."))
+	UPROPERTY(config, EditAnywhere, Category = "Feature|Texture|Outputs", meta = (DisplayName = "Bake Normal / Mask / Depth", ToolTip = "RG: octahedral normal in object space (Billboard: in each capture's Facing/Right/Up frame). B: trunk 0.5 or leaf 1. A: linear depth, near 1, far 0, uncovered 0.5."))
 	bool bBakeNormalMaskDepth = true;
 
 	UPROPERTY(config, EditAnywhere, AdvancedDisplay, Category = "Asset", meta = (ToolTip = "Texture output folder relative to the parent of the source Static Mesh folder. For a mesh in /Game/Trees/Meshes, the default creates textures in /Game/Trees/Textures."))

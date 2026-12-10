@@ -264,6 +264,13 @@ public:
 		const FFoliageBakerSourceLODAssetParams& Params,
 		FString& OutError);
 
+	// Whether this LOD of a source Static Mesh is a proxy LOD the plugin
+	// generated and still holds the generated mesh. A LOD the user has since
+	// removed, reimported or replaced by hand is not one.
+	static bool IsGeneratedSourceMeshLOD(
+		const UStaticMesh& StaticMesh,
+		int32 LODIndex);
+
 	static bool InstallMeshDescriptionAsSourceMeshLOD(
 		UStaticMesh& SourceStaticMesh,
 		FFoliageBakerAssetTransaction& AssetTransaction,

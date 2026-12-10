@@ -8,10 +8,12 @@
 #include "DynamicMesh/DynamicMeshAABBTree3.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Math/Float16Color.h"
 #include "MeshDescription.h"
 #include "Misc/PackageName.h"
 #include "StaticMeshAttributes.h"
+#include "UObject/MetaData.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -23,6 +25,10 @@ namespace
 	constexpr double MinimumBranchPreviewRadius = 0.5;
 	constexpr double TrunkPreviewRadiusScale = 2.5;
 	constexpr double JointPreviewRadiusScale = 1.5;
+	// Share of the skeleton that may be disconnected from the trunk root before
+	// the analysis warns. Thinning leaves small stray fragments; a second trunk
+	// or a large detached limb is a far bigger share.
+	constexpr double UnrootedSkeletonWarningFraction = 0.05;
 
 	struct FTreeTriangle
 	{
@@ -260,37 +266,17 @@ namespace
 			+ PointTokens[2];
 	}
 
-	bool IsPointInsideUVTriangle(
-		const FVector2f& Point,
-		const TStaticArray<FVector2f, 3>& TriangleUVs)
-	{
-		const float FirstCross = FVector2f::CrossProduct(
-			TriangleUVs[1] - TriangleUVs[0],
-			Point - TriangleUVs[0]);
-		const float SecondCross = FVector2f::CrossProduct(
-			TriangleUVs[2] - TriangleUVs[1],
-			Point - TriangleUVs[1]);
-		const float ThirdCross = FVector2f::CrossProduct(
-			TriangleUVs[0] - TriangleUVs[2],
-			Point - TriangleUVs[2]);
-		const bool bHasNegative =
-			FirstCross < -UE_KINDA_SMALL_NUMBER
-			|| SecondCross < -UE_KINDA_SMALL_NUMBER
-			|| ThirdCross < -UE_KINDA_SMALL_NUMBER;
-		const bool bHasPositive =
-			FirstCross > UE_KINDA_SMALL_NUMBER
-			|| SecondCross > UE_KINDA_SMALL_NUMBER
-			|| ThirdCross > UE_KINDA_SMALL_NUMBER;
-		return !(bHasNegative && bHasPositive);
-	}
-
 	bool ResolveUVPointPosition(
 		const FVector2f& Point,
 		const TStaticArray<FVector2f, 3>& TriangleUVs,
 		const TStaticArray<FVector, 3>& TrianglePositions,
 		FVector& OutPosition)
 	{
-		if (!IsPointInsideUVTriangle(Point, TriangleUVs))
+		if (!FFoliageBakerTreeHierarchyBaker::IsPointInsideUVTriangle(
+				Point,
+				TriangleUVs[0],
+				TriangleUVs[1],
+				TriangleUVs[2]))
 		{
 			return false;
 		}
@@ -442,6 +428,79 @@ namespace
 			BoneRecord.PositiveAxisExtent = MaximumProjection;
 			BoneRecord.AxisExtent = MaximumProjection - MinimumProjection;
 		}
+	}
+
+	// Whether a skeleton edge belongs to a branch's bone. Like the triangle
+	// measurement, a bone covers its own branch and the subbranches under it.
+	bool IsSkeletonEdgeInBranchBone(
+		const FFoliageBakerTreeSkeletonEdge& Edge,
+		const int32 BranchID)
+	{
+		return !Edge.bTrunk
+			&& (Edge.BranchID == BranchID || Edge.ParentBranchID == BranchID);
+	}
+
+	// Measures a branch bone from its skeleton line. This is for a branch that
+	// owns no triangles: it has no surface to measure, but leaves and
+	// subbranches can still hang from it and read its axis and length.
+	// The axis points from the pivot to the line's length-weighted center and
+	// the extents are the line's projections on that axis, which is what
+	// BuildHierarchyBoneRecord derives from the surface.
+	void BuildHierarchyBoneRecordFromSkeleton(
+		const FFoliageBakerTreeSkeletonResult& Skeleton,
+		const int32 BranchID,
+		const FVector& PivotPosition,
+		FFoliageBakerTreeHierarchyBoneRecord& BoneRecord)
+	{
+		BoneRecord.PivotPosition = PivotPosition;
+		FVector WeightedCenter = FVector::ZeroVector;
+		double TotalLength = 0.0;
+		for (const FFoliageBakerTreeSkeletonEdge& Edge : Skeleton.Edges)
+		{
+			if (!IsSkeletonEdgeInBranchBone(Edge, BranchID))
+			{
+				continue;
+			}
+			for (int32 PointIndex = 1;
+				PointIndex < Edge.Polyline.Num();
+				++PointIndex)
+			{
+				const FVector& SegmentStart = Edge.Polyline[PointIndex - 1];
+				const FVector& SegmentEnd = Edge.Polyline[PointIndex];
+				const double SegmentLength =
+					FVector::Distance(SegmentStart, SegmentEnd);
+				WeightedCenter +=
+					(SegmentStart + SegmentEnd) * 0.5 * SegmentLength;
+				TotalLength += SegmentLength;
+			}
+		}
+		if (TotalLength <= MinimumGeometryScale)
+		{
+			return;
+		}
+		BoneRecord.Axis =
+			(WeightedCenter / TotalLength - PivotPosition).GetSafeNormal();
+
+		double MinimumProjection = TNumericLimits<double>::Max();
+		double MaximumProjection = TNumericLimits<double>::Lowest();
+		for (const FFoliageBakerTreeSkeletonEdge& Edge : Skeleton.Edges)
+		{
+			if (!IsSkeletonEdgeInBranchBone(Edge, BranchID))
+			{
+				continue;
+			}
+			for (const FVector& Point : Edge.Polyline)
+			{
+				const double Projection = FVector::DotProduct(
+					Point - PivotPosition,
+					BoneRecord.Axis);
+				MinimumProjection = FMath::Min(MinimumProjection, Projection);
+				MaximumProjection = FMath::Max(MaximumProjection, Projection);
+			}
+		}
+		BoneRecord.MinimumAxisProjection = MinimumProjection;
+		BoneRecord.PositiveAxisExtent = MaximumProjection;
+		BoneRecord.AxisExtent = MaximumProjection - MinimumProjection;
 	}
 
 	FSkeletonClosestLocation FindClosestSkeletonEdge(
@@ -1056,12 +1115,25 @@ namespace
 			{
 				continue;
 			}
-			BuildHierarchyBoneRecord(
-				Triangles,
-				VertexPositions,
-				BoneTriangleIndicesByPreviewBranchIndex[PreviewBranchIndex],
-				PivotPosition,
-				Branch.BoneRecord);
+			const TArray<int32>& BoneTriangleIndices =
+				BoneTriangleIndicesByPreviewBranchIndex[PreviewBranchIndex];
+			if (!bTrunk && BoneTriangleIndices.IsEmpty())
+			{
+				BuildHierarchyBoneRecordFromSkeleton(
+					Skeleton,
+					Branch.BranchID,
+					PivotPosition,
+					Branch.BoneRecord);
+			}
+			else
+			{
+				BuildHierarchyBoneRecord(
+					Triangles,
+					VertexPositions,
+					BoneTriangleIndices,
+					PivotPosition,
+					Branch.BoneRecord);
+			}
 			if (!bTrunk)
 			{
 				Branch.EndPosition = PivotPosition
@@ -1292,6 +1364,13 @@ FFoliageBakerTreeHierarchyBaker::Analyze(
 		WoodTriangleComponents,
 		Skeleton,
 		TreePivot);
+	Result.PreviewData->SourceTriangleCount =
+		SourceMeshDescription.Triangles().Num();
+	Result.PreviewData->SourceVertexCount =
+		SourceMeshDescription.Vertices().Num();
+	Result.PreviewData->SourceVertexInstanceCount =
+		SourceMeshDescription.VertexInstances().Num();
+	Result.UnrootedSkeletonVoxelCount = Skeleton.UnrootedSkeletonVoxelCount;
 
 	Result.bSucceeded = true;
 	int32 BoneRecordCount = 0;
@@ -1348,6 +1427,18 @@ FFoliageBakerTreeHierarchyBaker::Analyze(
 		VoxelResolution,
 		*HierarchyDescription,
 		*Skeleton.Report);
+
+	const int32 SkeletonVoxelCount =
+		Skeleton.RootedSkeletonVoxelCount + Skeleton.UnrootedSkeletonVoxelCount;
+	if (Skeleton.UnrootedSkeletonVoxelCount
+		> SkeletonVoxelCount * UnrootedSkeletonWarningFraction)
+	{
+		Result.Warning = FString::Printf(
+			TEXT("%d of %d skeleton voxel(s) are not connected to the trunk at the mesh origin. Wood that does not join that trunk, such as a second trunk, gets no branch of its own and follows the nearest branch instead."),
+			Skeleton.UnrootedSkeletonVoxelCount,
+			SkeletonVoxelCount);
+		Result.Report += TEXT("\n  warning: ") + Result.Warning;
+	}
 	return Result;
 }
 
@@ -1578,6 +1669,24 @@ namespace
 	};
 	constexpr EObjectFlags WindDataAssetFlags =
 		RF_Public | RF_Standalone | RF_Transactional;
+	// Metadata key on a baked PivAxis texture: the length range in centimeters
+	// that its alpha channel is a fraction of. The wind material holds the same
+	// range in its AxisRangeCm parameter. The bake writes that parameter only on
+	// Material Instances in the mesh's material slots; any other material is set
+	// by hand, so the bake also records the value on the texture and reports
+	// when a rebake changes it.
+	const FName WindDataAxisRangeMetadataKey(TEXT("FoliageBaker.PivAxisRangeCm"));
+
+	// Parameters of the wind material that take the baked data.
+	const FName WindPivotPositionTextureParameterName(TEXT("PivPosTex"));
+	const FName WindPivotAxisTextureParameterName(TEXT("PivAxisTex"));
+	const FName WindAxisRangeParameterName(TEXT("AxisRangeCm"));
+
+	struct FWindMaterialAssignment
+	{
+		TArray<FString> UpdatedInstanceNames;
+		TArray<FString> UnchangedMaterialNames;
+	};
 
 	struct FWindDataBoneRecord
 	{
@@ -1637,6 +1746,73 @@ namespace
 			EncodeWindDataUnitValue(EncodedGeometryProjectionSpan));
 	}
 
+	// Writes the baked textures and the PivAxis length range into every Material
+	// Instance in the mesh's material slots that has all three wind parameters.
+	// A base Material, and an instance without those parameters, is left as it is.
+	bool AssignWindDataToMaterialInstances(
+		const UStaticMesh& StaticMesh,
+		UTexture2D& PivotPositionTexture,
+		UTexture2D& PivotAxisTexture,
+		const float AxisRangeCentimeters,
+		FFoliageBakerAssetTransaction& AssetTransaction,
+		FWindMaterialAssignment& OutAssignment,
+		FString& OutError)
+	{
+		const FMaterialParameterInfo PivotPositionParameter(
+			WindPivotPositionTextureParameterName);
+		const FMaterialParameterInfo PivotAxisParameter(
+			WindPivotAxisTextureParameterName);
+		const FMaterialParameterInfo AxisRangeParameter(
+			WindAxisRangeParameterName);
+
+		TArray<TObjectPtr<UMaterialInterface>> VisitedMaterials;
+		for (const FStaticMaterial& MaterialSlot : StaticMesh.GetStaticMaterials())
+		{
+			const TObjectPtr<UMaterialInterface> Material =
+				MaterialSlot.MaterialInterface;
+			if (!Material || VisitedMaterials.Contains(Material))
+			{
+				continue;
+			}
+			VisitedMaterials.Add(Material);
+
+			const TObjectPtr<UMaterialInstanceConstant> MaterialInstance =
+				Cast<UMaterialInstanceConstant>(Material);
+			// The engine's parameter queries return through a raw pointer and a
+			// plain value. Only whether each parameter exists is used here.
+			UTexture* CurrentTexture = nullptr;
+			float CurrentAxisRange = 0.0f;
+			if (!MaterialInstance
+				|| !MaterialInstance->GetTextureParameterValue(
+					PivotPositionParameter, CurrentTexture)
+				|| !MaterialInstance->GetTextureParameterValue(
+					PivotAxisParameter, CurrentTexture)
+				|| !MaterialInstance->GetScalarParameterValue(
+					AxisRangeParameter, CurrentAxisRange))
+			{
+				OutAssignment.UnchangedMaterialNames.Add(Material->GetName());
+				continue;
+			}
+
+			if (!AssetTransaction.Snapshot(*MaterialInstance, OutError))
+			{
+				return false;
+			}
+			MaterialInstance->Modify();
+			MaterialInstance->PreEditChange(nullptr);
+			MaterialInstance->SetTextureParameterValueEditorOnly(
+				PivotPositionParameter, &PivotPositionTexture);
+			MaterialInstance->SetTextureParameterValueEditorOnly(
+				PivotAxisParameter, &PivotAxisTexture);
+			MaterialInstance->SetScalarParameterValueEditorOnly(
+				AxisRangeParameter, AxisRangeCentimeters);
+			MaterialInstance->PostEditChange();
+			MaterialInstance->MarkPackageDirty();
+			OutAssignment.UpdatedInstanceNames.Add(MaterialInstance->GetName());
+		}
+		return true;
+	}
+
 	TStrongObjectPtr<UTexture2D> FindOrCreateWindDataTexture(
 		const UStaticMesh& StaticMesh,
 		const FString& AssetSuffix,
@@ -1680,13 +1856,6 @@ namespace
 				Package.Get(),
 				*AssetName,
 				WindDataAssetFlags));
-			if (!Texture)
-			{
-				OutError = FString::Printf(
-					TEXT("Could not create Texture2D %s."),
-					*AssetName);
-				return nullptr;
-			}
 			AssetTransaction.Track(*Texture);
 		}
 		else if (!AssetTransaction.Snapshot(*Texture, OutError))
@@ -1927,12 +2096,6 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 	}
 
 	FFoliageBakerAssetTransaction AssetTransaction;
-	if (!AssetTransaction.Snapshot(StaticMesh, Error))
-	{
-		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
-		return Result;
-	}
-
 	TStrongObjectPtr<UTexture2D> PivotPositionTexture =
 		FindOrCreateWindDataTexture(
 			StaticMesh,
@@ -1957,12 +2120,12 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 	PivotPositionTexture->PostEditChange();
 	PivotPositionTexture->MarkPackageDirty();
 
+	// PivAxis has one fixed name per Static Mesh, like PivPos, so a rebake
+	// always updates the texture the wind material already references.
 	TStrongObjectPtr<UTexture2D> PivotAxisTexture =
 		FindOrCreateWindDataTexture(
 			StaticMesh,
-			FString::Printf(
-				TEXT("_%.0f_PivAxis"),
-				WindDataGeometrySpanRangeCentimeters),
+			TEXT("_PivAxis"),
 			AssetTransaction,
 			Error);
 	if (!PivotAxisTexture)
@@ -1970,6 +2133,26 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
 		return Result;
 	}
+	AssetTransaction.SnapshotMetadata(
+		*PivotAxisTexture,
+		WindDataAxisRangeMetadataKey);
+	FMetaData& PivotAxisMetadata =
+		PivotAxisTexture->GetPackage()->GetMetaData();
+	// Only a texture that an earlier bake wrote carries a recorded range.
+	double PreviousGeometrySpanRangeCentimeters = 0.0;
+	const bool bHasPreviousGeometrySpanRange =
+		PivotAxisMetadata.HasValue(
+			PivotAxisTexture.Get(),
+			WindDataAxisRangeMetadataKey)
+		&& LexTryParseString(
+			PreviousGeometrySpanRangeCentimeters,
+			*PivotAxisMetadata.GetValue(
+				PivotAxisTexture.Get(),
+				WindDataAxisRangeMetadataKey));
+	PivotAxisMetadata.SetValue(
+		PivotAxisTexture.Get(),
+		WindDataAxisRangeMetadataKey,
+		*FString::Printf(TEXT("%.0f"), WindDataGeometrySpanRangeCentimeters));
 	PivotAxisTexture->PreEditChange(nullptr);
 	PivotAxisTexture->Source.Init(
 		TextureWidth,
@@ -1983,6 +2166,28 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 	PivotAxisTexture->PostEditChange();
 	PivotAxisTexture->MarkPackageDirty();
 
+	FWindMaterialAssignment MaterialAssignment;
+	if (!AssignWindDataToMaterialInstances(
+			StaticMesh,
+			*PivotPositionTexture,
+			*PivotAxisTexture,
+			static_cast<float>(WindDataGeometrySpanRangeCentimeters),
+			AssetTransaction,
+			MaterialAssignment,
+			Error))
+	{
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
+		return Result;
+	}
+
+	// The Static Mesh is snapshotted only now that it is about to change. A
+	// failure before this point leaves it untouched, so there is nothing of it
+	// to roll back.
+	if (!AssetTransaction.Snapshot(StaticMesh, Error))
+	{
+		Result.Report = FFoliageBakerBakeReport::MakeFailure(StaticMesh.GetName(), Error);
+		return Result;
+	}
 	StaticMesh.Modify();
 	StaticMesh.ModifyMeshDescription(SourceLODIndex);
 	StaticMesh.PreEditChange(nullptr);
@@ -2028,10 +2233,22 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 			VertexInstanceUVs.Set(VertexInstanceID, 1, BoneUV);
 		}
 	}
+	int32 GeneratedLODCount = 0;
 	for (int32 LODIndex = 0;
 		LODIndex < StaticMesh.GetNumSourceModels();
 		++LODIndex)
 	{
+		if (LODIndex != SourceLODIndex
+			&& FFoliageBakerAssetBuilder::IsGeneratedSourceMeshLOD(
+				StaticMesh,
+				LODIndex))
+		{
+			// A proxy LOD the plugin generated keeps its own data in UV1 and
+			// UV2 and renders with a proxy material, not the wind material.
+			// Its UVs and lightmap build settings stay as its bake wrote them.
+			++GeneratedLODCount;
+			continue;
+		}
 		if (LODIndex != SourceLODIndex
 			&& StaticMesh.IsMeshDescriptionValid(LODIndex))
 		{
@@ -2080,13 +2297,14 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 	Result.PivotPositionTexturePath = PivotPositionTexture->GetPathName();
 	Result.PivotAxisTexturePath = PivotAxisTexture->GetPathName();
 	Result.Report = FString::Printf(
-		TEXT("%s\n  baked LOD %d wind data: UV1 bone texel centers, %d linked bone record(s) (%d trunk/branch, %d leaf), %d source triangle(s) without hierarchy ownership mapped to trunk BoneID 0; every other source LOD maps UV1 to root BoneID 0. Every source LOD generates lightmap UVs from UV0 into UV2, and the lightmap coordinate index is fixed to UV2 so UV1 remains dedicated to wind data.\n  PivPos: %s (%dx%d RGBA16F; RGB object-space centimeters, A raw half bits = ParentID + 1024).\n  PivAxis: %s (%dx%d RGBA8; RGB = Axis * 0.5 + 0.5, A * %.0f cm = geometry projection span). Material control length must decode A * %.0f m, preserving the reference 6.25x geometry-span ratio before clamping. Maximum geometry projection span %.3f cm; %d bone record(s) saturated at the %.0f cm encoding range. RGBA8 length step %.3f cm, maximum rounding error %.3f cm."),
+		TEXT("%s\n  baked LOD %d wind data: UV1 bone texel centers, %d linked bone record(s) (%d trunk/branch, %d leaf), %d source triangle(s) without hierarchy ownership mapped to trunk BoneID 0; every other source LOD maps UV1 to root BoneID 0, except %d proxy LOD(s) generated by Foliage Baker, which are left unchanged. Every source LOD other than those generates lightmap UVs from UV0 into UV2, and the lightmap coordinate index is fixed to UV2 so UV1 remains dedicated to wind data.\n  PivPos: %s (%dx%d RGBA16F; RGB object-space centimeters, A raw half bits = ParentID + 1024).\n  PivAxis: %s (%dx%d RGBA8; RGB = Axis * 0.5 + 0.5, A * %.0f cm = geometry projection span; the wind material's AxisRangeCm must be %.0f). Material control length must decode A * %.0f m, preserving the reference 6.25x geometry-span ratio before clamping. Maximum geometry projection span %.3f cm; %d bone record(s) saturated at the %.0f cm encoding range. RGBA8 length step %.3f cm, maximum rounding error %.3f cm."),
 		*StaticMesh.GetName(),
 		SourceLODIndex,
 		Result.BoneRecordCount,
 		Result.BranchBoneCount,
 		Result.LeafBoneCount,
 		Result.UnassignedTriangleCount,
+		GeneratedLODCount,
 		*Result.PivotPositionTexturePath,
 		TextureWidth,
 		TextureHeight,
@@ -2094,11 +2312,80 @@ FFoliageBakerTreeHierarchyBaker::BakeWindData(
 		TextureWidth,
 		TextureHeight,
 		WindDataGeometrySpanRangeCentimeters,
+		WindDataGeometrySpanRangeCentimeters,
 		WindDataControlLengthScaleMeters,
 		MaximumGeometryProjectionSpanCentimeters,
 		SaturatedGeometryProjectionSpanCount,
 		WindDataGeometrySpanRangeCentimeters,
 		WindDataGeometrySpanRangeCentimeters / 255.0,
 		WindDataGeometrySpanRangeCentimeters / 510.0);
+	Result.Report += FString::Printf(
+		TEXT("\n  Material Instances given these textures and AxisRangeCm %.0f: %s.\n  Materials left unchanged, because they are not a Material Instance or do not have the parameters PivPosTex, PivAxisTex and AxisRangeCm: %s."),
+		WindDataGeometrySpanRangeCentimeters,
+		MaterialAssignment.UpdatedInstanceNames.IsEmpty()
+			? TEXT("none")
+			: *FString::Join(MaterialAssignment.UpdatedInstanceNames, TEXT(", ")),
+		MaterialAssignment.UnchangedMaterialNames.IsEmpty()
+			? TEXT("none")
+			: *FString::Join(MaterialAssignment.UnchangedMaterialNames, TEXT(", ")));
+	if (bHasPreviousGeometrySpanRange
+		&& PreviousGeometrySpanRangeCentimeters
+			!= WindDataGeometrySpanRangeCentimeters)
+	{
+		Result.Warning = FString::Printf(
+			TEXT("The PivAxis length range changed from %.0f cm to %.0f cm. Set AxisRangeCm to %.0f in every material that uses this texture and that this bake did not update."),
+			PreviousGeometrySpanRangeCentimeters,
+			WindDataGeometrySpanRangeCentimeters,
+			WindDataGeometrySpanRangeCentimeters);
+		Result.Report += TEXT("\n  warning: ") + Result.Warning;
+	}
 	return Result;
+}
+
+bool FFoliageBakerTreeHierarchyBaker::IsAnalysisCurrent(
+	const FFoliageBakerTreeHierarchyPreviewData& AnalysisData)
+{
+	const TObjectPtr<const UStaticMesh> StaticMesh =
+		AnalysisData.SourceStaticMesh.Get();
+	if (!StaticMesh
+		|| !StaticMesh->IsMeshDescriptionValid(AnalysisData.SourceLODIndex))
+	{
+		return false;
+	}
+	const FMeshDescription& MeshDescription =
+		*StaticMesh->GetMeshDescription(AnalysisData.SourceLODIndex);
+	return MeshDescription.Triangles().Num()
+			== AnalysisData.SourceTriangleCount
+		&& MeshDescription.Vertices().Num()
+			== AnalysisData.SourceVertexCount
+		&& MeshDescription.VertexInstances().Num()
+			== AnalysisData.SourceVertexInstanceCount;
+}
+
+bool FFoliageBakerTreeHierarchyBaker::IsPointInsideUVTriangle(
+	const FVector2f& Point,
+	const FVector2f& A,
+	const FVector2f& B,
+	const FVector2f& C)
+{
+	// Each edge cross product divided by the doubled area is one barycentric
+	// coordinate of Point. Scaling the tolerance by the doubled area therefore
+	// allows the same barycentric slack for every triangle size.
+	constexpr float BarycentricTolerance = UE_KINDA_SMALL_NUMBER;
+	const float DoubledArea = FVector2f::CrossProduct(B - A, C - A);
+	if (DoubledArea == 0.0f)
+	{
+		return false;
+	}
+	const float Tolerance = FMath::Abs(DoubledArea) * BarycentricTolerance;
+	const float FirstCross = FVector2f::CrossProduct(B - A, Point - A);
+	const float SecondCross = FVector2f::CrossProduct(C - B, Point - B);
+	const float ThirdCross = FVector2f::CrossProduct(A - C, Point - C);
+	const bool bHasNegative = FirstCross < -Tolerance
+		|| SecondCross < -Tolerance
+		|| ThirdCross < -Tolerance;
+	const bool bHasPositive = FirstCross > Tolerance
+		|| SecondCross > Tolerance
+		|| ThirdCross > Tolerance;
+	return !(bHasNegative && bHasPositive);
 }

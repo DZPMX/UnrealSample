@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "FoliageBakerAssetPrecheck.h"
 #include "FoliageBakerProxyBakeSettings.h"
 #include "FoliageBakerProxyPreflight.h"
 #include "FoliageBakerSourceMeshQueue.h"
@@ -68,7 +69,8 @@ struct FFoliageBakerProxyBakeBatchResult
 {
 	// Set when the batch did not start: the unmet requirement.
 	FText Blocker;
-	// The user closed an output dialog, or cancelled the bake between meshes.
+	// The user closed the asset pre-check dialog or an output dialog, or
+	// cancelled the bake between meshes.
 	bool bCancelled = false;
 	// One entry per mesh that reached a result, in queue order.
 	TArray<FFoliageBakerProxyBakeMeshResult> MeshResults;
@@ -95,10 +97,13 @@ private:
 class FOLIAGEBAKEREDITORCOMMON_API FFoliageBakerFeatureTool final
 {
 public:
+	// Creates a panel's settings object on first use and loads its values.
+	// ObjectName is part of the object's config section name, so it must stay
+	// the same between sessions.
 	template <typename StoredSettingsType, typename ConcreteSettingsType = StoredSettingsType>
 	static StoredSettingsType& EnsureTransientSettings(
 		TStrongObjectPtr<StoredSettingsType>& Settings,
-		const FName ObjectName = NAME_None)
+		const FName ObjectName)
 	{
 		if (!Settings.IsValid())
 		{
@@ -106,9 +111,15 @@ public:
 				GetTransientPackage(),
 				ObjectName,
 				RF_Transactional));
+			LoadSettings(*Settings);
 		}
 		return *Settings;
 	}
+
+	// Gives a panel settings object the class defaults and then the values
+	// saved in its own config section. The class defaults are the values set
+	// in code plus the project's defaults from the class's config section.
+	static void LoadSettings(UObject& Settings);
 
 	template <typename BakeResultType>
 	static FFoliageBakerFeatureBakeItemResult MakeBakeItemResult(
@@ -120,6 +131,17 @@ public:
 		ItemResult.Report = Result.Report;
 		return ItemResult;
 	}
+
+	// Writes a panel settings object's values to its config section. The
+	// class default object is left alone, so it keeps the defaults.
+	static void SaveSettings(UObject& Settings);
+
+	// Restores every parameter the panel lets the user edit to its class
+	// default and saves the result, as one undoable step. Properties named in
+	// KeptPropertyNames are the panel's inputs and stay as they are.
+	static void ResetSettingsToDefaults(
+		UObject& Settings,
+		TConstArrayView<FName> KeptPropertyNames = TConstArrayView<FName>());
 
 	// The shared Source Meshes card: the queued count, Add Selection, Clear,
 	// and the editable queue itself.
@@ -137,11 +159,14 @@ public:
 	static FText GetBakeBlocker(const FFoliageBakerProxyFeature& Feature);
 
 	// Bakes every queued Static Mesh of the feature. This is what the Bake
-	// button runs. PresetChoices answers the output dialogs up front; a dialog
-	// opens only for an answer it leaves unset.
+	// button runs. The asset pre-check runs first: AssetIssueResponse answers
+	// its dialog up front, and a mesh left with an issue is not baked.
+	// PresetChoices answers the output dialogs up front; a dialog opens only
+	// for an answer that is left unset.
 	static FFoliageBakerProxyBakeBatchResult RunProxyBake(
 		const FFoliageBakerProxyFeature& Feature,
-		const FFoliageBakerBatchOutputChoices& PresetChoices);
+		const FFoliageBakerBatchOutputChoices& PresetChoices,
+		const TOptional<EFoliageBakerAssetIssueResponse>& AssetIssueResponse);
 
 	static void SyncCreatedAssetsToContentBrowser(
 		const TArray<TStrongObjectPtr<UObject>>& CreatedAssets);

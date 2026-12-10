@@ -39,13 +39,37 @@ bool FFoliageBakerBakeMaterialOverrideSet::Build(
 	const TConstArrayView<FFoliageBakerBakeStaticSwitchOverride> InStaticSwitchOverrides,
 	FString& OutError)
 {
-	OverriddenMaterialsByIndex.Reset();
+	BakeMaterialsByIndex.Reset();
 	bEnabled = bEnableStaticSwitchOverrides;
 	StaticSwitchOverrides.Reset();
 	ReferencedMaterialCount = 0;
 	OverriddenMaterialCount = 0;
 	AppliedStaticSwitchOverrideCount = 0;
 	MissingParameterMaterialNames.Reset();
+
+	const TArray<FStaticMaterial>& SourceMaterials =
+		SourceStaticMesh.GetStaticMaterials();
+	for (const int32 MaterialIndex : ReferencedMaterialIndices)
+	{
+		if (!SourceMaterials.IsValidIndex(MaterialIndex))
+		{
+			OutError = FString::Printf(
+				TEXT("Static Mesh '%s' has a section that uses material slot %d, but the mesh has %d material slot(s). Assign that section to an existing slot."),
+				*SourceStaticMesh.GetName(),
+				MaterialIndex,
+				SourceMaterials.Num());
+			return false;
+		}
+
+		TStrongObjectPtr<UMaterialInterface> BakeMaterial(
+			SourceMaterials[MaterialIndex].MaterialInterface.Get());
+		if (!BakeMaterial)
+		{
+			// An empty slot renders with the engine's default surface material.
+			BakeMaterial.Reset(UMaterial::GetDefaultMaterial(MD_Surface));
+		}
+		BakeMaterialsByIndex.Add(MaterialIndex, BakeMaterial);
+	}
 
 	if (!bEnabled)
 	{
@@ -98,15 +122,12 @@ bool FFoliageBakerBakeMaterialOverrideSet::Build(
 		bool bValue = false;
 	};
 
-	const TArray<FStaticMaterial>& SourceMaterials =
-		SourceStaticMesh.GetStaticMaterials();
 	TArray<FResolvedMaterialOverride> ResolvedMaterialOverrides;
 	ResolvedMaterialOverrides.Reserve(ReferencedMaterialIndices.Num());
 
 	for (const int32 MaterialIndex : ReferencedMaterialIndices)
 	{
-		if (!SourceMaterials.IsValidIndex(MaterialIndex)
-			|| !SourceMaterials[MaterialIndex].MaterialInterface)
+		if (!SourceMaterials[MaterialIndex].MaterialInterface)
 		{
 			continue;
 		}
@@ -123,7 +144,7 @@ bool FFoliageBakerBakeMaterialOverrideSet::Build(
 		{
 			if (ResolvedMaterialOverrides[ExistingOverrideIndex].BakeMaterial)
 			{
-				OverriddenMaterialsByIndex.Add(
+				BakeMaterialsByIndex.Add(
 					MaterialIndex,
 					ResolvedMaterialOverrides[ExistingOverrideIndex].BakeMaterial);
 			}
@@ -195,7 +216,7 @@ bool FFoliageBakerBakeMaterialOverrideSet::Build(
 		TemporaryMaterial->PostEditChange();
 
 		ResolvedOverride.BakeMaterial = TemporaryMaterial;
-		OverriddenMaterialsByIndex.Add(
+		BakeMaterialsByIndex.Add(
 			MaterialIndex,
 			ResolvedOverride.BakeMaterial);
 		++OverriddenMaterialCount;
@@ -234,7 +255,7 @@ TStrongObjectPtr<UMaterialInterface>
 FFoliageBakerBakeMaterialOverrideSet::ResolveMaterial(
 	const int32 MaterialIndex) const
 {
-	return OverriddenMaterialsByIndex.FindRef(MaterialIndex);
+	return BakeMaterialsByIndex.FindRef(MaterialIndex);
 }
 
 FString FFoliageBakerBakeMaterialOverrideSet::BuildReportDetails() const
@@ -1542,6 +1563,40 @@ namespace
 		TArray<FFoliageBakerDepthCorrectTileMaterialResources> Resources;
 	};
 
+	// Holds the render targets of one bake call and releases their GPU memory
+	// when the call returns. The targets are transient objects, so without
+	// this each one keeps its memory until the next garbage collection, and a
+	// bake of many tiles accumulates them.
+	class FBakeRenderTargetScope final
+	{
+	public:
+		FBakeRenderTargetScope() = default;
+		FBakeRenderTargetScope(const FBakeRenderTargetScope&) = delete;
+		FBakeRenderTargetScope& operator=(const FBakeRenderTargetScope&) = delete;
+
+		~FBakeRenderTargetScope()
+		{
+			for (const TStrongObjectPtr<UTextureRenderTarget2D>& RenderTarget :
+				RenderTargets)
+			{
+				RenderTarget->ReleaseResource();
+			}
+		}
+
+		TStrongObjectPtr<UTextureRenderTarget2D> Add(
+			TStrongObjectPtr<UTextureRenderTarget2D> RenderTarget)
+		{
+			if (RenderTarget.IsValid())
+			{
+				RenderTargets.Add(RenderTarget);
+			}
+			return RenderTarget;
+		}
+
+	private:
+		TArray<TStrongObjectPtr<UTextureRenderTarget2D>> RenderTargets;
+	};
+
 	TStrongObjectPtr<UTextureRenderTarget2D> CreateFixedFrameWPOPositionTarget(
 		const FIntPoint& TextureSize)
 	{
@@ -1757,7 +1812,6 @@ namespace
 
 bool FFoliageBakerMaskedMaterialBaker::
 	EvaluateFixedFrameWorldPositionOffset(
-		const UStaticMesh& SourceStaticMesh,
 		const FBoxSphereBounds& PrimitiveBounds,
 		const TArray<UE::FoliageBaker::PlaneCover::FSourceTriangle>&
 			SourceTriangles,
@@ -1792,8 +1846,6 @@ bool FFoliageBakerMaskedMaterialBaker::
 	TArray<int32> ReferencedMaterialIndices = ReferencedMaterialSet.Array();
 	ReferencedMaterialIndices.Sort();
 
-	const TArray<FStaticMaterial>& SourceMaterials =
-		SourceStaticMesh.GetStaticMaterials();
 	struct FResolvedMaterial
 	{
 		int32 MaterialIndex = INDEX_NONE;
@@ -1803,30 +1855,11 @@ bool FFoliageBakerMaskedMaterialBaker::
 	ResolvedMaterials.Reserve(ReferencedMaterialIndices.Num());
 	for (const int32 MaterialIndex : ReferencedMaterialIndices)
 	{
-		if (!SourceMaterials.IsValidIndex(MaterialIndex))
-		{
-			const FString Message = FString::Printf(
-				TEXT("Fixed-frame WPO bounds evaluation references invalid material index %d."),
-				MaterialIndex);
-			SetMaskedBakeError(OutError, Message);
-			return false;
-		}
-
 		FResolvedMaterial& ResolvedMaterial =
 			ResolvedMaterials.AddDefaulted_GetRef();
 		ResolvedMaterial.MaterialIndex = MaterialIndex;
 		ResolvedMaterial.MaterialInterface =
 			BakeMaterialOverrides.ResolveMaterial(MaterialIndex);
-		if (!ResolvedMaterial.MaterialInterface)
-		{
-			ResolvedMaterial.MaterialInterface.Reset(
-				SourceMaterials[MaterialIndex].MaterialInterface.Get());
-		}
-		if (!ResolvedMaterial.MaterialInterface)
-		{
-			ResolvedMaterial.MaterialInterface.Reset(
-				UMaterial::GetDefaultMaterial(MD_Surface));
-		}
 	}
 
 	TArray<FFoliageBakerFixedFrameWPOMaterialResources> Resources;
@@ -1929,8 +1962,9 @@ bool FFoliageBakerMaskedMaterialBaker::
 	}
 
 	const FIntPoint TextureSize(TextureWidth, TextureHeight);
+	FBakeRenderTargetScope RenderTargetScope;
 	TStrongObjectPtr<UTextureRenderTarget2D> PositionTarget =
-		CreateFixedFrameWPOPositionTarget(TextureSize);
+		RenderTargetScope.Add(CreateFixedFrameWPOPositionTarget(TextureSize));
 	if (!PositionTarget.IsValid())
 	{
 		FlushRenderingCommands();
@@ -2257,24 +2291,25 @@ bool FFoliageBakerMaskedMaterialBaker::BakeDepthCorrectTile(
 		}
 	}
 
+	FBakeRenderTargetScope RenderTargetScope;
 	TStrongObjectPtr<UTextureRenderTarget2D> SourceTriangleIdTarget =
-		CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, false);
+		RenderTargetScope.Add(CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, false));
 	TStrongObjectPtr<UTextureRenderTarget2D> BaseColorTarget;
 	TStrongObjectPtr<UTextureRenderTarget2D> ObjectSpaceNormalTarget;
 	TStrongObjectPtr<UTextureRenderTarget2D> RoughnessTarget;
 	TStrongObjectPtr<UTextureRenderTarget2D> SpecularTarget;
 	if (Request.bBakeBaseColor)
 	{
-		BaseColorTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, true);
+		BaseColorTarget = RenderTargetScope.Add(CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, true));
 	}
 	if (Request.bBakeObjectSpaceNormal)
 	{
-		ObjectSpaceNormalTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, false);
+		ObjectSpaceNormalTarget = RenderTargetScope.Add(CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor::Black, false));
 	}
 	if (Request.bBakeRoughnessSpecular)
 	{
-		RoughnessTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor(0.5f, 0.5f, 0.5f), false);
-		SpecularTarget = CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor(0.5f, 0.5f, 0.5f), false);
+		RoughnessTarget = RenderTargetScope.Add(CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor(0.5f, 0.5f, 0.5f), false));
+		SpecularTarget = RenderTargetScope.Add(CreateDepthCorrectTileRenderTarget(Request.TextureSize, FLinearColor(0.5f, 0.5f, 0.5f), false));
 	}
 	if (!SourceTriangleIdTarget.IsValid()
 		|| (Request.bBakeBaseColor && !BaseColorTarget.IsValid())

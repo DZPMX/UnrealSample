@@ -107,20 +107,11 @@ namespace UE::FoliageBaker::PRTShadow
 			Request.bBakeObjectSpaceNormal = false;
 			Request.Materials.Reserve(MaterialIndices.Num());
 
-			const TArray<FStaticMaterial>& Materials = SourceMesh.GetStaticMaterials();
 			const TArray<PlaneCover::FCrackReductionProjection> NoCrackReduction;
 			for (const int32 MaterialIndex : MaterialIndices)
 			{
 				FFoliageBakerDepthCorrectTileMaterialInput& Input = Request.Materials.AddDefaulted_GetRef();
 				Input.MaterialInterface = MaterialOverrides.ResolveMaterial(MaterialIndex);
-				if (!Input.MaterialInterface && Materials.IsValidIndex(MaterialIndex))
-				{
-					Input.MaterialInterface.Reset(Materials[MaterialIndex].MaterialInterface.Get());
-				}
-				if (!Input.MaterialInterface)
-				{
-					Input.MaterialInterface.Reset(UMaterial::GetDefaultMaterial(MD_Surface));
-				}
 
 				Input.MeshDescription = MakeUnique<FMeshDescription>();
 				ProjectedMaterialBake::FPlaneSideBakeParams GeometryParams;
@@ -128,6 +119,7 @@ namespace UE::FoliageBaker::PRTShadow
 				GeometryParams.AtlasVConvention = ShadowMapVConvention;
 				GeometryParams.MaterialIndexFilter = MaterialIndex;
 				int32 MatchingTriangleCount = 0;
+				FString NoGeometryReason;
 				if (!ProjectedMaterialBake::BuildPlaneSideBakeInputs(
 						BakeTriangles,
 						TriangleIndices,
@@ -137,10 +129,13 @@ namespace UE::FoliageBaker::PRTShadow
 						*Input.MeshDescription,
 						Input.MeshSettings.CustomTextureCoordinates,
 						MatchingTriangleCount,
-						OutError,
+						NoGeometryReason,
 						Input.RasterSourceTriangleIndices))
 				{
-					return false;
+					// Seen from this direction the source has no footprint, or this
+					// material has no triangle with an area: it casts no shadow from here.
+					Request.Materials.Pop();
+					continue;
 				}
 
 				Input.MeshSettings.MeshDescription = Input.MeshDescription.Get();
@@ -150,6 +145,12 @@ namespace UE::FoliageBaker::PRTShadow
 				Input.MeshSettings.TextureCoordinateIndex = 0;
 				Input.MeshSettings.LightMapIndex = 0;
 				Input.MeshSettings.PrimitiveData = FPrimitiveData(SourceLODBounds);
+			}
+
+			if (Request.Materials.IsEmpty())
+			{
+				OutDepth.Reset();
+				return true;
 			}
 
 			FFoliageBakerDepthCorrectTileResult Result;
@@ -273,6 +274,11 @@ namespace UE::FoliageBaker::PRTShadow
 
 	float FBaker::SampleVisibility(const FVector& SourcePosition, const FShadowMap& Map) const
 	{
+		if (Map.TriangleIdAndDepth.IsEmpty())
+		{
+			return 1.0f;
+		}
+
 		const PlaneCover::FPlaneProxyPlaneInfo& Plane = Map.Projection;
 		const double U = (FVector::DotProduct(SourcePosition, Plane.AxisU) - Plane.MinU)
 			/ (Plane.MaxU - Plane.MinU);

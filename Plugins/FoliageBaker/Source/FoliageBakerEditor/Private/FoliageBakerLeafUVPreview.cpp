@@ -156,24 +156,11 @@ namespace
 		const FVector2f& Point,
 		const FFoliageBakerLeafUVTriangle& Triangle)
 	{
-		const float FirstCross = FVector2f::CrossProduct(
-			Triangle.UVs[1] - Triangle.UVs[0],
-			Point - Triangle.UVs[0]);
-		const float SecondCross = FVector2f::CrossProduct(
-			Triangle.UVs[2] - Triangle.UVs[1],
-			Point - Triangle.UVs[1]);
-		const float ThirdCross = FVector2f::CrossProduct(
-			Triangle.UVs[0] - Triangle.UVs[2],
-			Point - Triangle.UVs[2]);
-		const bool bHasNegative =
-			FirstCross < -UE_KINDA_SMALL_NUMBER
-			|| SecondCross < -UE_KINDA_SMALL_NUMBER
-			|| ThirdCross < -UE_KINDA_SMALL_NUMBER;
-		const bool bHasPositive =
-			FirstCross > UE_KINDA_SMALL_NUMBER
-			|| SecondCross > UE_KINDA_SMALL_NUMBER
-			|| ThirdCross > UE_KINDA_SMALL_NUMBER;
-		return !(bHasNegative && bHasPositive);
+		return FFoliageBakerTreeHierarchyBaker::IsPointInsideUVTriangle(
+			Point,
+			Triangle.UVs[0],
+			Triangle.UVs[1],
+			Triangle.UVs[2]);
 	}
 
 	bool IsPointInsideUVRect(
@@ -1013,7 +1000,8 @@ bool SFoliageBakerLeafUVPreview::CanResolveLeafOwnership() const
 {
 	return PreviewData.IsValid()
 		&& SourceStaticMesh.IsValid()
-		&& SelectedMaterialIndex != INDEX_NONE;
+		&& SelectedMaterialIndex != INDEX_NONE
+		&& FFoliageBakerTreeHierarchyBaker::IsAnalysisCurrent(*PreviewData);
 }
 
 bool SFoliageBakerLeafUVPreview::HasResolvedLeafOwnership() const

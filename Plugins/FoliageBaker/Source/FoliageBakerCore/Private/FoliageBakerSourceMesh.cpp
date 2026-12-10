@@ -1,7 +1,47 @@
 #include "FoliageBakerSourceMesh.h"
 
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture.h"
+#include "Materials/MaterialInterface.h"
 #include "StaticMeshResources.h"
+#include "TextureCompiler.h"
+
+namespace
+{
+	// How long the bake textures stay fully resident. It has to outlast the
+	// bake of one Static Mesh; afterwards the streamer budgets them as usual.
+	constexpr float BakeTextureResidentSeconds = 600.0f;
+
+	// Brings every texture the bake materials sample to full resolution before
+	// the bake renders them. The bake draws the materials directly, which the
+	// texture streamer does not see: a texture that is still compiling renders
+	// as a placeholder, and a streamed texture may only have low mips resident.
+	void MakeBakeTexturesFullyAvailable(
+		const TConstArrayView<int32> ReferencedMaterialIndices,
+		const FFoliageBakerBakeMaterialOverrideSet& BakeMaterialOverrides)
+	{
+		// The engine's material and texture-compiling interfaces take
+		// raw-pointer arrays at this boundary.
+		TArray<UTexture*> BakeTextures;
+		for (const int32 MaterialIndex : ReferencedMaterialIndices)
+		{
+			TArray<UTexture*> MaterialTextures;
+			BakeMaterialOverrides.ResolveMaterial(MaterialIndex)
+				->GetUsedTextures(MaterialTextures);
+			for (UTexture* MaterialTexture : MaterialTextures)
+			{
+				BakeTextures.AddUnique(MaterialTexture);
+			}
+		}
+
+		FTextureCompilingManager::Get().FinishCompilation(BakeTextures);
+		for (UTexture* BakeTexture : BakeTextures)
+		{
+			BakeTexture->SetForceMipLevelsToBeResident(BakeTextureResidentSeconds);
+			BakeTexture->WaitForStreaming();
+		}
+	}
+}
 
 bool FFoliageBakerSourceMeshReader::ValidateSourceLOD(
 	const UStaticMesh& StaticMesh,
@@ -79,10 +119,12 @@ bool FFoliageBakerSourceMeshReader::Read(
 	{
 		return false;
 	}
+	MakeBakeTexturesFullyAvailable(
+		ReferencedMaterialIndices,
+		OutData.BakeMaterialOverrides);
 
 	FFoliageBakerFixedFrameWPOResult FixedFrameWPO;
 	if (!FFoliageBakerMaskedMaterialBaker::EvaluateFixedFrameWorldPositionOffset(
-			StaticMesh,
 			OutData.SourceLODBounds,
 			OutData.Triangles,
 			OutData.BakeMaterialOverrides,

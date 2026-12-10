@@ -17,7 +17,9 @@ void FFoliageBakerBillboardCloudsModule::EnsureToolSettings()
 {
 	if (!ToolSettings.IsValid())
 	{
-		FFoliageBakerFeatureTool::EnsureTransientSettings(ToolSettings);
+		FFoliageBakerFeatureTool::EnsureTransientSettings(
+			ToolSettings,
+			FName(TEXT("FoliageBakerBillboardCloudsSettings")));
 	}
 }
 

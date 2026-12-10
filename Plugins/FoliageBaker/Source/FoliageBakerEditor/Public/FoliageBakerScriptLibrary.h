@@ -75,6 +75,28 @@ struct FFoliageBakerScriptMeshResult
 	TArray<TObjectPtr<UObject>> CreatedAssets;
 };
 
+/** One requirement a Static Mesh does not meet in the asset pre-check that runs before every bake. */
+USTRUCT(BlueprintType)
+struct FFoliageBakerScriptAssetIssue
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	TObjectPtr<UStaticMesh> StaticMesh;
+
+	/** Names the requirement, for example NaniteEnabled. */
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	FName Check;
+
+	/** What is wrong with the mesh. */
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	FText Problem;
+
+	/** What the one-click fix changes on the mesh. */
+	UPROPERTY(BlueprintReadOnly, Category = "Foliage Baker")
+	FText Fix;
+};
+
 /** One UV0 island of the leaf Material Section selected in Data Bake, with its leaf annotation. */
 USTRUCT(BlueprintType)
 struct FFoliageBakerScriptLeafIsland
@@ -130,10 +152,29 @@ public:
 	static FText GetBakeBlocker(EFoliageBakerProxyFeatureKind Feature);
 
 	/**
+	 * The issues the asset pre-check finds on these Static Meshes. Every bake
+	 * runs this check first and does not bake a mesh that has an issue.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
+	static TArray<FFoliageBakerScriptAssetIssue> FindAssetIssues(
+		const TArray<UStaticMesh*>& StaticMeshes);
+
+	/**
+	 * Applies the one-click fix of every issue these Static Meshes have, as
+	 * Fix All in the asset pre-check dialog does. The meshes are changed and
+	 * left unsaved. Returns the issues that are still present.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
+	static TArray<FFoliageBakerScriptAssetIssue> FixAssetIssues(
+		const TArray<UStaticMesh*>& StaticMeshes);
+
+	/**
 	 * Runs what this feature's Bake button runs on every queued Static Mesh.
-	 * Options answers the output dialogs up front, so none opens. Returns one
-	 * entry per mesh that reached a result; it is empty when the bake did not
-	 * start, and GetBakeBlocker then says why.
+	 * Options answers the output dialogs up front, so none opens. A scripted
+	 * bake does not open the asset pre-check dialog and changes no source
+	 * mesh: a mesh with an issue gets a failed result that names the issue.
+	 * Returns one entry per mesh that reached a result; it is empty when the
+	 * bake did not start, and GetBakeBlocker then says why.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
 	static TArray<FFoliageBakerScriptMeshResult> BakeProxies(
@@ -147,6 +188,31 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
 	static UFoliageBakerTreeHierarchySettings* GetDataBakeSettings();
+
+	/**
+	 * Runs what a Proxy Bake panel's Reset Parameters button runs: every
+	 * parameter the panel edits returns to its default value and is saved, as
+	 * one undoable step. The mesh queue and the other panels are not changed.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
+	static void ResetPanelSettings(EFoliageBakerProxyFeatureKind Feature);
+
+	/**
+	 * Saves the current values of a panel settings object (from
+	 * GetPanelSettings or GetDataBakeSettings), as an edit in the panel does.
+	 * Values a script sets on the object are otherwise not kept.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker")
+	static void SavePanelSettings(UObject* Settings);
+
+	/**
+	 * Runs what the Data Bake panel's Reset Parameters button runs: Pivot
+	 * Hierarchy and Voxel Resolution return to their default values. The source
+	 * mesh, its LOD and the leaf annotations stay. False when the tool has not
+	 * been opened.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
+	static bool ResetDataBakeSettings();
 
 	/**
 	 * Opens the tool on Data Bake and makes this Static Mesh LOD its source,
@@ -187,7 +253,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
 	static FFoliageBakerScriptMeshResult ResolveDataBakeLeaves();
 
-	/** Runs what the Bake Wind Data button runs. CreatedAssets holds the wind data textures. */
+	/**
+	 * Runs what the Bake Wind Data button runs. CreatedAssets holds the wind
+	 * data textures. It does not open the asset pre-check dialog and does not
+	 * change the source mesh: with an issue, the result fails and names it.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "Foliage Baker|Data Bake")
 	static FFoliageBakerScriptMeshResult BakeWindData();
 };

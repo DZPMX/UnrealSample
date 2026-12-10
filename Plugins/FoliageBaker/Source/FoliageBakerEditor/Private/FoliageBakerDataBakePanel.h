@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "FoliageBakerAssetPrecheck.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
@@ -51,10 +52,18 @@ public:
 	// or empty text.
 	FText GetBakeBlocker() const;
 
-	// The three steps, as their buttons run them.
+	// The three steps, as their buttons run them. Bake Wind Data runs the
+	// asset pre-check on the source mesh first; AssetIssueResponse answers its
+	// dialog up front, and the button leaves it unset.
 	FFoliageBakerDataBakeStepResult AnalyzeTreeHierarchy();
 	FFoliageBakerDataBakeStepResult ResolveDataBakeLeafOwnership();
-	FFoliageBakerDataBakeStepResult BakeWindData();
+	FFoliageBakerDataBakeStepResult BakeWindData(
+		const TOptional<EFoliageBakerAssetIssueResponse>& AssetIssueResponse);
+
+	// What the Reset Parameters button runs: Pivot Hierarchy and Voxel
+	// Resolution return to their defaults. The source mesh, its LOD, the leaf
+	// material section and the leaf annotations are inputs and stay.
+	void ResetParameters();
 
 private:
 	bool CanAnalyzeTreeHierarchy() const;
@@ -64,6 +73,9 @@ private:
 	// next when every step can run.
 	FText GetWorkflowHint() const;
 	void RefreshDataBakeSourceInput();
+	// Drops the hierarchy analysis and everything shown from it. A changed
+	// Voxel Resolution makes the analysis out of date.
+	void ClearTreeHierarchyAnalysis();
 	void HandleDataBakeLeafMaterialChanged(int32 LeafMaterialIndex);
 	void RefreshDataBakeBranchOptions();
 	void RefreshDataBakeBranchSelection();

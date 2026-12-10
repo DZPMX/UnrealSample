@@ -14,15 +14,22 @@ enum class EFoliageBakerPivotHierarchy : uint8
 	FourLevels UMETA(DisplayName = "4 Levels (Trunk / Branch / Subbranch / Leaf)")
 };
 
-UCLASS(BlueprintType, config = EditorPerProjectUserSettings, Transient, PrioritizeCategories = ("Hierarchy", "Mesh"), meta = (DisplayName = "Foliage Baker - Data Bake"))
+// PerObjectConfig: the Data Bake panel's settings object loads and saves its own
+// config section. The class default object keeps the defaults, which is what
+// the panel's Reset restores.
+UCLASS(BlueprintType, config = EditorPerProjectUserSettings, PerObjectConfig, Transient, PrioritizeCategories = ("Hierarchy", "Mesh"), meta = (DisplayName = "Foliage Baker - Data Bake"))
 class FOLIAGEBAKEREDITOR_API UFoliageBakerTreeHierarchySettings final : public UObject
 {
 	GENERATED_BODY()
 
 public:
+	// Undo and redo change the values without going through the panel, so the
+	// restored values are saved here.
+	virtual void PostEditUndo() override;
+
 	UPROPERTY(config, EditAnywhere, Category = "Hierarchy", meta = (DisplayName = "Pivot Hierarchy", ToolTip = "Whether Analyze Hierarchy keeps all non-trunk wood in one Branch level, or adds one Subbranch level before the leaves. Applied the next time Analyze Hierarchy runs."))
 	EFoliageBakerPivotHierarchy PivotHierarchy =
-		EFoliageBakerPivotHierarchy::FourLevels;
+		EFoliageBakerPivotHierarchy::ThreeLevels;
 
 	UPROPERTY(Transient, EditAnywhere, Category = "Mesh", meta = (DisplayName = "Source Static Mesh", ToolTip = "The single Static Mesh whose selected source LOD is analyzed and edited in Data Bake."))
 	TObjectPtr<UStaticMesh> SourceStaticMesh;

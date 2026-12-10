@@ -419,10 +419,14 @@ public:
 				LeafAxisPointSize,
 				SDPG_Foreground);
 		}
-		if (!HighlightedBranchIDs.IsEmpty() || !ResolvedLeaves.IsEmpty())
+		// The highlights index the source mesh by the triangle IDs the analysis
+		// stored. Once the mesh no longer matches the analysis, those IDs do not
+		// fit it, so only the skeleton stays on screen.
+		if ((!HighlightedBranchIDs.IsEmpty() || !ResolvedLeaves.IsEmpty())
+			&& FFoliageBakerTreeHierarchyBaker::IsAnalysisCurrent(*PreviewData))
 		{
 			const UStaticMesh& SourceStaticMesh =
-				*PreviewMeshComponent->GetStaticMesh();
+				*PreviewData->SourceStaticMesh.Get();
 			const FMeshDescription& MeshDescription =
 				*SourceStaticMesh.GetMeshDescription(
 					PreviewData->SourceLODIndex);

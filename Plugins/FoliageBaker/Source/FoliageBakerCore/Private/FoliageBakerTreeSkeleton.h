@@ -45,7 +45,12 @@ struct FFoliageBakerTreeSkeletonResult
 	int32 OccupiedVoxelCount = 0;
 	int32 OccupiedComponentCount = 0;
 	int32 ConnectedComponentCount = 0;
-	int32 ConnectedInteriorVoxelCount = 0;
+	// Skeleton voxels connected to the root voxel, the one nearest the pivot.
+	// Only these become nodes and edges.
+	int32 RootedSkeletonVoxelCount = 0;
+	// Skeleton voxels with no path to the root voxel. They are left out of the
+	// graph, so the wood around them gets no branch of its own.
+	int32 UnrootedSkeletonVoxelCount = 0;
 	int32 UncoveredWoodTriangleCount = 0;
 	double CellSize = 0.0;
 	double MaximumWoodCoverageRatio = 0.0;

@@ -43,7 +43,7 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Feature", meta = (DisplayName = "Billboard Mode", EditCondition = "Mode == EFoliageBakerCardMode::Billboard", EditConditionHides, ToolTip = "One View captures a single view on one camera-facing plane. Two Views adds a second capture rotated 90 degrees around local +Z and stores both tiles on one plane, in UV0 and UV1."))
 	EFoliageBakerBillboardMode BillboardMode = EFoliageBakerBillboardMode::SinglePlane;
 
-	UPROPERTY(config, EditAnywhere, Category = "Feature", meta = (DisplayName = "Capture Axis", EditCondition = "Mode == EFoliageBakerCardMode::Billboard || Mode == EFoliageBakerCardMode::MultiBillboard", EditConditionHides, ToolTip = "Local axis the camera sits on, looking at the source. Two Views rotates it 90 degrees around local +Z for its second capture; MultiBillboard uses it as the normal of every Billboard stack."))
+	UPROPERTY(config, EditAnywhere, Category = "Feature", meta = (DisplayName = "Capture Axis", EditCondition = "Mode == EFoliageBakerCardMode::Billboard && BillboardMode == EFoliageBakerBillboardMode::SinglePlane", EditConditionHides, ToolTip = "Local axis the camera sits on, looking at the source. Offered for Single Plane - One View only: Two Views and MultiBillboard always capture from local +X."))
 	EFoliageBakerSingleCaptureAxis SingleCaptureAxis = EFoliageBakerSingleCaptureAxis::PositiveX;
 
 	UPROPERTY(config, EditAnywhere, Category = "Feature", meta = (ClampMin = "2", ClampMax = "5", EditCondition = "Mode == EFoliageBakerCardMode::CrossCards", EditConditionHides, ToolTip = "Number of vertical planes spread evenly over 180 degrees. Each plane is baked from both sides, and all planes cross on the vertical axis through the mesh's local origin."))

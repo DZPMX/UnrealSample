@@ -14,6 +14,7 @@
 #include "Styling/SlateColor.h"
 #include "UObject/ObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SNumericEntryBox.h"
 #include "Widgets/Input/SSegmentedControl.h"
@@ -28,6 +29,10 @@
 namespace
 {
 	constexpr int32 MaxDataBakeSourceLODIndex = 7;
+	// Range of Voxel Resolution. Below it the skeleton loses thin branches;
+	// above it the voxel grid no longer fits common graphics memory.
+	constexpr int32 MinDataBakeVoxelResolution = 800;
+	constexpr int32 MaxDataBakeVoxelResolution = 1000;
 }
 
 void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
@@ -213,10 +218,10 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 							[
 								SNew(SNumericEntryBox<int32>)
 								.AllowSpin(true)
-								.MinValue(800)
-								.MaxValue(1000)
-								.MinSliderValue(800)
-								.MaxSliderValue(1000)
+								.MinValue(MinDataBakeVoxelResolution)
+								.MaxValue(MaxDataBakeVoxelResolution)
+								.MinSliderValue(MinDataBakeVoxelResolution)
+								.MaxSliderValue(MaxDataBakeVoxelResolution)
 								.ToolTipText(LOCTEXT(
 									"TreeHierarchyVoxelResolutionTooltip",
 									"Cells along the longest wood bounds dimension. Higher values increase detail and memory use. Changing this value clears the hierarchy and resolved leaves."))
@@ -235,21 +240,12 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 										(void)CommitType;
 										const int32 NewVoxelResolution = FMath::Clamp(
 											VoxelResolution,
-											800,
-											1000);
+											MinDataBakeVoxelResolution,
+											MaxDataBakeVoxelResolution);
 										if (DataBakeSettings->VoxelResolution != NewVoxelResolution)
 										{
 											DataBakeSettings->VoxelResolution = NewVoxelResolution;
-											DataBakePreviewData.Reset();
-											RefreshDataBakeBranchOptions();
-											if (DataBakePreview.IsValid())
-											{
-												DataBakePreview->ClearPreview();
-											}
-											if (DataBakeLeafUVPreview.IsValid())
-											{
-												DataBakeLeafUVPreview->SetPreviewData(nullptr);
-											}
+											ClearTreeHierarchyAnalysis();
 										}
 									})
 							]
@@ -274,13 +270,13 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 								{
 									return DataBakeSettings.IsValid()
 										? DataBakeSettings->PivotHierarchy
-										: EFoliageBakerPivotHierarchy::FourLevels;
+										: EFoliageBakerPivotHierarchy::ThreeLevels;
 								})
 							.OnValueChanged_Lambda(
 								[this](const EFoliageBakerPivotHierarchy NewPivotHierarchy)
 								{
 									DataBakeSettings->PivotHierarchy = NewPivotHierarchy;
-									DataBakeSettings->SaveConfig();
+									FFoliageBakerFeatureTool::SaveSettings(*DataBakeSettings);
 								})
 							+ SSegmentedControl<EFoliageBakerPivotHierarchy>::Slot(
 								EFoliageBakerPivotHierarchy::ThreeLevels)
@@ -294,6 +290,23 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 							.ToolTip(LOCTEXT(
 								"TreeHierarchyFourLevelsTooltip",
 								"Trunk / Branch / Subbranch / Leaf. Analyze Hierarchy separates one Subbranch level before Leaf bones. Applied the next time Analyze Hierarchy runs."))
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(20.0f, 0.0f, 0.0f, 0.0f)
+						[
+							SNew(SButton)
+							.Text(LOCTEXT("ResetDataBakeParametersButton", "Reset Parameters"))
+							.ToolTipText(LOCTEXT(
+								"ResetDataBakeParametersTooltip",
+								"Restore Pivot Hierarchy and Voxel Resolution to their default values and save that. The source mesh, its LOD and the leaf annotations are not changed. Undo with Ctrl+Z."))
+							.OnClicked_Lambda(
+								[this]()
+								{
+									ResetParameters();
+									return FReply::Handled();
+								})
 						]
 					]
 					+ SVerticalBox::Slot()
@@ -358,7 +371,8 @@ void SFoliageBakerDataBakePanel::Construct(const FArguments& InArgs)
 								FOnClicked::CreateLambda(
 									[this]()
 									{
-										BakeWindData();
+										BakeWindData(
+											TOptional<EFoliageBakerAssetIssueResponse>());
 										return FReply::Handled();
 									}),
 								TAttribute<bool>::CreateLambda(
@@ -587,6 +601,14 @@ FText SFoliageBakerDataBakePanel::GetBakeBlocker() const
 	{
 		return AnalyzeBlocker;
 	}
+	if (DataBakePreviewData.IsValid()
+		&& !FFoliageBakerTreeHierarchyBaker::IsAnalysisCurrent(
+			*DataBakePreviewData))
+	{
+		return LOCTEXT(
+			"DataBakeAnalysisOutdated",
+			"The Static Mesh changed after Analyze Hierarchy. Run Analyze Hierarchy again.");
+	}
 	if (!CanBakeWindData())
 	{
 		return LOCTEXT(
@@ -630,16 +652,13 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::AnalyzeTreeHierarchy
 			== EFoliageBakerPivotHierarchy::FourLevels;
 	const int32 LeafMaterialIndex =
 		DataBakeLeafUVPreview->GetSelectedMaterialIndex();
-	DataBakePreviewData.Reset();
-	RefreshDataBakeBranchOptions();
-	if (DataBakePreview.IsValid())
-	{
-		DataBakePreview->ClearPreview();
-	}
-	if (DataBakeLeafUVPreview.IsValid())
-	{
-		DataBakeLeafUVPreview->SetPreviewData(nullptr);
-	}
+	// The entry box clamps what the user types. A value set on the settings
+	// object directly, as a script does, is brought into range here.
+	DataBakeSettings->VoxelResolution = FMath::Clamp(
+		DataBakeSettings->VoxelResolution,
+		MinDataBakeVoxelResolution,
+		MaxDataBakeVoxelResolution);
+	ClearTreeHierarchyAnalysis();
 
 	FFoliageBakerTreeHierarchyAnalysisResult Result;
 	{
@@ -680,6 +699,13 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::AnalyzeTreeHierarchy
 		FFoliageBakerFeatureTool::MakeReportDetailText(
 			*StaticMesh,
 			Result.Report)));
+	if (!Result.Warning.IsEmpty())
+	{
+		ResultMessages.Add(FFoliageBakerFeatureTool::MakeMeshResultMessage(
+			EMessageSeverity::Warning,
+			*StaticMesh,
+			FText::FromString(Result.Warning)));
+	}
 	FFoliageBakerFeatureTool::PublishResults(
 		LOCTEXT("AnalyzeTreeHierarchyResultPage", "Hierarchy analysis"),
 		ResultMessages,
@@ -726,11 +752,14 @@ bool SFoliageBakerDataBakePanel::CanBakeWindData() const
 			== DataBakeSettings->SourceStaticMesh.Get()
 		&& DataBakePreviewData->SourceLODIndex
 			== DataBakeSettings->SourceLODIndex
+		&& FFoliageBakerTreeHierarchyBaker::IsAnalysisCurrent(
+			*DataBakePreviewData)
 		&& DataBakeLeafUVPreview.IsValid()
 		&& DataBakeLeafUVPreview->CanResolveLeafOwnership();
 }
 
-FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::BakeWindData()
+FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::BakeWindData(
+	const TOptional<EFoliageBakerAssetIssueResponse>& AssetIssueResponse)
 {
 	FFoliageBakerDataBakeStepResult StepResult;
 	if (!CanBakeWindData())
@@ -743,6 +772,59 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::BakeWindData()
 		DataBakeSettings->SourceStaticMesh.Get());
 	const FText ResultLogPage =
 		LOCTEXT("BakeWindDataResultPage", "Wind Data bake");
+
+	// The asset pre-check comes first: the source mesh is checked before
+	// anything is resolved or written.
+	const TArray<TStrongObjectPtr<UStaticMesh>> SourceStaticMeshes = {
+		StaticMesh
+	};
+	const FFoliageBakerAssetPrecheckOutcome Precheck =
+		FFoliageBakerAssetPrecheck::RunBeforeBake(
+			SourceStaticMeshes,
+			AssetIssueResponse);
+	if (Precheck.bCancelled)
+	{
+		// The user closed the pre-check dialog: nothing was changed or baked.
+		StepResult.Report = LOCTEXT(
+			"BakeWindDataPrecheckCancelled",
+			"Bake Wind Data was cancelled at the asset pre-check.").ToString();
+		return StepResult;
+	}
+	TArray<TSharedRef<FTokenizedMessage>> ResultMessages;
+	for (const FFoliageBakerAssetIssue& FixedIssue : Precheck.FixedIssues)
+	{
+		ResultMessages.Add(FFoliageBakerFeatureTool::MakeMeshResultMessage(
+			EMessageSeverity::Info,
+			*StaticMesh,
+			FText::Format(
+				LOCTEXT(
+					"BakeWindDataAssetIssueFixed",
+					"asset pre-check applied a fix: {0}"),
+				FixedIssue.Fix)));
+	}
+	const FString RemainingIssueDescription =
+		FFoliageBakerAssetPrecheck::DescribeIssues(
+			Precheck.RemainingIssues,
+			*StaticMesh);
+	if (!RemainingIssueDescription.IsEmpty())
+	{
+		StepResult.Report = FString::Printf(
+			TEXT("failed: asset pre-check: %s"),
+			*RemainingIssueDescription);
+		ResultMessages.Add(FFoliageBakerFeatureTool::MakeMeshResultMessage(
+			EMessageSeverity::Error,
+			*StaticMesh,
+			FText::FromString(StepResult.Report)));
+		FFoliageBakerFeatureTool::PublishResults(
+			ResultLogPage,
+			ResultMessages,
+			FText::Format(
+				LOCTEXT(
+					"BakeWindDataPrecheckFailed",
+					"Wind Data bake did not start for {0}."),
+				FText::FromString(StaticMesh->GetName())));
+		return StepResult;
+	}
 	if (!DataBakeLeafUVPreview->HasResolvedLeafOwnership())
 	{
 		// The leaf annotations changed since the last Resolve Leaves. Resolve
@@ -750,8 +832,7 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::BakeWindData()
 		DataBakeLeafUVPreview->ResolveLeafOwnership();
 		if (!DataBakeLeafUVPreview->HasResolvedLeafOwnership())
 		{
-			TArray<TSharedRef<FTokenizedMessage>> ResolveFailureMessages;
-			ResolveFailureMessages.Add(FFoliageBakerFeatureTool::MakeMeshResultMessage(
+			ResultMessages.Add(FFoliageBakerFeatureTool::MakeMeshResultMessage(
 				EMessageSeverity::Error,
 				*StaticMesh,
 				LOCTEXT(
@@ -759,7 +840,7 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::BakeWindData()
 					"leaf ownership could not be resolved. The Leaf UV & Ownership panel shows the reason.")));
 			FFoliageBakerFeatureTool::PublishResults(
 				ResultLogPage,
-				ResolveFailureMessages,
+				ResultMessages,
 				FText::Format(
 					LOCTEXT(
 						"BakeWindDataNotStarted",
@@ -816,7 +897,6 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::BakeWindData()
 	FFoliageBakerFeatureTool::SyncCreatedAssetsToContentBrowser(CreatedAssets);
 
 	const FText MeshName = FText::FromString(StaticMesh->GetName());
-	TArray<TSharedRef<FTokenizedMessage>> ResultMessages;
 	ResultMessages.Add(FFoliageBakerFeatureTool::MakeMeshResultMessage(
 		Result.bSucceeded ? EMessageSeverity::Info : EMessageSeverity::Error,
 		*StaticMesh,
@@ -829,6 +909,8 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::BakeWindData()
 			? LOCTEXT("BakeWindDataSucceeded", "Wind Data baked for {0}.")
 			: LOCTEXT("BakeWindDataFailed", "Wind Data bake failed for {0}."),
 		MeshName);
+	const FText NotificationWithWarningFormat =
+		LOCTEXT("BakeWindDataNotificationWithWarning", "{0} {1}");
 	if (Result.UnassignedTriangleCount > 0)
 	{
 		const FText UnassignedGeometryWarning = FText::Format(
@@ -841,9 +923,21 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::BakeWindData()
 			*StaticMesh,
 			UnassignedGeometryWarning));
 		NotificationText = FText::Format(
-			LOCTEXT("BakeWindDataNotificationWithWarning", "{0} {1}"),
+			NotificationWithWarningFormat,
 			NotificationText,
 			UnassignedGeometryWarning);
+	}
+	if (!Result.Warning.IsEmpty())
+	{
+		const FText AxisRangeWarning = FText::FromString(Result.Warning);
+		ResultMessages.Add(FFoliageBakerFeatureTool::MakeMeshResultMessage(
+			EMessageSeverity::Warning,
+			*StaticMesh,
+			AxisRangeWarning));
+		NotificationText = FText::Format(
+			NotificationWithWarningFormat,
+			NotificationText,
+			AxisRangeWarning);
 	}
 	FFoliageBakerFeatureTool::PublishResults(
 		ResultLogPage,
@@ -853,6 +947,36 @@ FFoliageBakerDataBakeStepResult SFoliageBakerDataBakePanel::BakeWindData()
 	StepResult.Report = Result.Report;
 	StepResult.CreatedAssets = MoveTemp(CreatedAssets);
 	return StepResult;
+}
+
+void SFoliageBakerDataBakePanel::ResetParameters()
+{
+	const int32 PreviousVoxelResolution = DataBakeSettings->VoxelResolution;
+	const FName InputPropertyNames[] = {
+		GET_MEMBER_NAME_CHECKED(UFoliageBakerTreeHierarchySettings, SourceStaticMesh),
+		GET_MEMBER_NAME_CHECKED(UFoliageBakerTreeHierarchySettings, SourceLODIndex)
+	};
+	FFoliageBakerFeatureTool::ResetSettingsToDefaults(
+		*DataBakeSettings,
+		InputPropertyNames);
+	if (DataBakeSettings->VoxelResolution != PreviousVoxelResolution)
+	{
+		ClearTreeHierarchyAnalysis();
+	}
+}
+
+void SFoliageBakerDataBakePanel::ClearTreeHierarchyAnalysis()
+{
+	DataBakePreviewData.Reset();
+	RefreshDataBakeBranchOptions();
+	if (DataBakePreview.IsValid())
+	{
+		DataBakePreview->ClearPreview();
+	}
+	if (DataBakeLeafUVPreview.IsValid())
+	{
+		DataBakeLeafUVPreview->SetPreviewData(nullptr);
+	}
 }
 
 void SFoliageBakerDataBakePanel::RefreshDataBakeSourceInput()

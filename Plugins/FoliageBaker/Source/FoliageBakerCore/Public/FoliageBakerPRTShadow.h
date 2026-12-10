@@ -48,6 +48,7 @@ namespace UE::FoliageBaker::PRTShadow
 			PlaneCover::FPlaneProxyPlaneInfo Projection;
 			FIntPoint Size = FIntPoint::ZeroValue;
 			FVector4f SampleBasis = FVector4f(ForceInitToZero);
+			/** Empty when the source casts no shadow from this direction. */
 			TArray<FColor> TriangleIdAndDepth;
 		};
 
