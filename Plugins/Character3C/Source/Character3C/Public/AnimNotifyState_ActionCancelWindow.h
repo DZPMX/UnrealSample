@@ -5,8 +5,9 @@
 #include "AnimNotifyState_ActionCancelWindow.generated.h"
 
 /**
- * Marks the recovery of a sword-and-shield light attack. Inside the window the character may start
- * the next light attack, the whirlwind or the dodge; buffered light attack input runs when it begins.
+ * Marks the recovery of a sword-and-shield light attack, shield throw, shield catch or plunge landing. Inside the
+ * window the character may start its next action: a light attack, the charge, the whirlwind, the dash, or the
+ * shield throw or recall; buffered light attack input runs when it begins.
  */
 UCLASS(meta = (DisplayName = "Action Cancel Window"))
 class CHARACTER3C_API UAnimNotifyState_ActionCancelWindow : public UAnimNotifyState

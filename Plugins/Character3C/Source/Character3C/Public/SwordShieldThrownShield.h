@@ -15,17 +15,18 @@ DECLARE_DELEGATE(FOnThrownShieldReturned);
  *
  * Launch throws it at the aim point: what the aim ray hits within ThrowRange past the hand, or the ray's end.
  * It flies straight there, spinning like a disc whose plane follows its flight path, and falls once it passes
- * an aim point it did not hit. At the first blocking hit it stops spinning and, over LodgeTime, digs EmbedDepth
- * into the surface without turning. Recall brings it back: a lodged shield first wobbles itself free for
- * WobbleTime, a flying (or falling) one turns back at once. The return follows a curve that
+ * an aim point it did not hit; below the world's KillZ (while the world's bounds checks are enabled) it stops.
+ * At the first blocking hit it stops spinning, lodges in the component it hit (moving with it from then on) and,
+ * over LodgeTime, digs EmbedDepth into the surface without turning. Recall brings it back: a lodged shield first
+ * wobbles itself free for WobbleTime, a flying, falling or stopped one turns back at once. The return follows a curve that
  * bows out to the side given to Recall, accelerates, re-aims at the moving hand every tick and passes
  * through everything. Its duration grows with the distance, but less than proportionally, so longer
  * returns fly faster. Over its last CatchAlignTime the shield turns to the hand's orientation; on arrival
  * it calls OnReturned and destroys itself.
  *
  * The transform it returns to is ShieldInBone relative to the catch bone, so the actor ends exactly where
- * the hand holds the shield. ShieldMesh must have its pivot at the shield's center and its face normal
- * along local X.
+ * the hand holds the shield. It ticks after the catch mesh, so it follows the hand's pose of the same frame.
+ * ShieldMesh must have its pivot at the shield's center and its face normal along local X.
  */
 UCLASS()
 class CHARACTER3C_API ASwordShieldThrownShield : public AActor
@@ -60,6 +61,8 @@ private:
 	enum class EState : uint8
 	{
 		Flying,
+		/** Fell below the world's KillZ: stays where it is until recalled. */
+		Lost,
 		Lodging,
 		Lodged,
 		Wobbling,
@@ -72,10 +75,10 @@ private:
 	void TickReturning(float DeltaSeconds);
 
 	/**
-	 * Starts digging the shield into what Hit struck. It keeps its orientation and ends with its farthest point
-	 * toward the surface EmbedDepth inside it. Per unit of depth it moves one unit straight in and on along the
-	 * surface by the along-surface part of its flight direction (at most one unit), so it keeps some of its
-	 * momentum without sliding further than it digs.
+	 * Attaches the shield to the component Hit struck and starts digging it in. It keeps its orientation and ends
+	 * with its farthest point toward the surface EmbedDepth inside it. Per unit of depth it moves one unit straight
+	 * in and on along the surface by the along-surface part of its flight direction (at most one unit), so it keeps
+	 * some of its momentum without sliding further than it digs.
 	 */
 	void Lodge(const FHitResult& Hit);
 
@@ -179,14 +182,16 @@ private:
 	/** Orientation in the hand when thrown; the flight orientation takes over from it over FlattenTime. */
 	FQuat ReleaseRotation = FQuat::Identity;
 
+	// The lodge is kept relative to the component the shield is attached to, or in world space without one.
+
 	/** Location at the hit; the shield moves from it to LodgedLocation over LodgeTime. */
 	FVector LodgeStartLocation = FVector::ZeroVector;
 
 	FVector LodgedLocation = FVector::ZeroVector;
 	FQuat LodgedRotation = FQuat::Identity;
 
-	/** Direction that pulls a lodged shield back out of the surface. */
-	FVector PullOutDirection = FVector::UpVector;
+	/** Offset, EmbedDepth long in the world, that pulls a lodged shield back out of the surface. */
+	FVector PullOutOffset = FVector::ZeroVector;
 
 	FVector ReturnArcSide = FVector::ZeroVector;
 	FVector ReturnStart = FVector::ZeroVector;

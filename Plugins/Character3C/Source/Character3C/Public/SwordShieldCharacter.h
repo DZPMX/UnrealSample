@@ -10,8 +10,10 @@ class UAnimMontage;
 class UAnimSequenceBase;
 class UCameraComponent;
 class UCameraShakeBase;
+class UCurveFloat;
 class UInputAction;
 class USpringArmComponent;
+class USwordShieldLockOnTargetComponent;
 struct FInputActionValue;
 
 /** Montage-driven action the character is performing. None means free locomotion. */
@@ -23,27 +25,61 @@ enum class ESwordShieldAction : uint8
 	Charge,
 	SpinAttack,
 	Whirlwind,
-	Dodge,
+	Dash,
 	ShieldThrow,
 	ShieldRecall,
+	Plunge,
+};
+
+/** Stage of the plunge action. */
+UENUM()
+enum class ESwordShieldPlungeStage : uint8
+{
+	/** Launched upward, rising to a stop over PlungeHangTime. */
+	Rising,
+	/** Falling toward the ground; the strike starts when the ground is close enough. */
+	Diving,
+	/** Playing the land section, which strikes the sword into the ground. */
+	Striking,
 };
 
 /**
  * Third-person sword-and-shield character.
  *
- * The light attack input is tapped for the combo and held to charge. A tap (a release without charging)
+ * The light attack input is tapped for the combo and held to charge. A tap (a release before ChargeHoldThreshold)
  * chains through LightAttackMontages. Each light attack montage carries an Action Cancel Window notify
- * state that marks its recovery: inside it the next light attack, the charge, the whirlwind and the dodge
- * may start. Taps made before the window are buffered and start the next attack when the window opens.
+ * state that marks its recovery: inside it the next light attack, the charge, the whirlwind and the dash
+ * may start. Taps made before the window are buffered and start the next attack when the window opens; during
+ * the shield throw only once the shield has left the hand, during the shield recall only once it is caught, and
+ * during the plunge only once it has landed.
  *
  * Holding the light attack input for ChargeHoldThreshold starts the charge (or, during a swing, starts it
- * when the cancel window opens). The charge montage loops its charging section, jumps to its charged
- * section after ChargeFullTime, and on release plays the spin attack if fully charged, or ends otherwise.
+ * when the cancel window opens); a hold that does not charge does nothing when released. The charge montage
+ * loops its charging section, jumps to its charged section after ChargeFullTime, and on release plays the spin
+ * attack if fully charged, or ends otherwise.
+ *
+ * Pressing the light attack input in the air plunges: the character is launched upward to rise to a stop over
+ * PlungeHangTime while PlungeMontage raises the sword, then launched straight down at PlungeDiveSpeed and falls
+ * faster under gravity in the montage's falling loop. The land section strikes the sword into the ground
+ * PlungeStrikeTime after it starts, so it starts when the fall is due to reach the ground within PlungeStrikeTime
+ * (or on landing, if that comes first) and the sword reaches the ground with the body. Landing shakes the camera;
+ * the land section's Action Cancel Window marks its recovery. The plunge's press neither taps nor charges.
  *
  * The whirlwind montage loops its loop section while the whirlwind input is held, for at most
- * WhirlwindMaxDuration, and finishes the current turn on release. The dodge picks one of four
- * directional montages relative to the facing direction and moves the character by DodgeDistance
- * with a root motion source over the montage play length.
+ * WhirlwindMaxDuration, and finishes the current turn on release.
+ *
+ * Pressing the dash input dashes: the character turns to the movement input (or keeps its facing without input),
+ * plays DashMontage and is moved that way over the montage's play length by a root motion source at SprintSpeed
+ * scaled by DashSpeedCurve. The dash may cancel the charge and the whirlwind. While the dash input is held the
+ * character sprints at SprintSpeed, so holding it carries the dash on into a sprint.
+ *
+ * Pressing the lock-on input locks on to the USwordShieldLockOnTargetComponent nearest the screen centre within
+ * LockOnRange, among those of other actors in front of the camera and not hidden from it by anything that blocks
+ * the visibility channel, and pressing it again releases it; the lock is also released when the target goes or moves beyond
+ * LockOnBreakRange. While locked on, the camera turns toward the target and ignores the look input, the character
+ * faces the target and strafes at WalkSpeed (the dash input does not sprint), and the dash keeps the facing: it
+ * plays DashMontage, DashBackwardMontage, DashLeftMontage or DashRightMontage for the dash's direction relative to
+ * the facing, and backs away without movement input.
  *
  * Pressing the shield throw input aims the throw, or recalls the shield while it is away. Aiming plays the
  * throw montage's raise section into its aiming loop; releasing the input goes on to its throw section
@@ -56,7 +92,13 @@ enum class ESwordShieldAction : uint8
  * the shield closes in. The throw and the catch carry Action Cancel Window notify states like the light
  * attacks; the sword actions stay available while the shield is away.
  *
- * While locally player controlled, the capsule is the LocalWind pivot.
+ * The camera zoom input moves the camera nearer or farther, between CameraZoomMinArmLength and
+ * CameraZoomMaxArmLength; nearer than CameraShoulderStartArmLength the camera eases over the shoulder, to
+ * CameraShoulderSocketOffset at the nearest. The shield throw's aiming placement keeps its own distance.
+ *
+ * While locally player controlled, LocalWindPivot is the LocalWind pivot. It sits at the capsule centre while the
+ * camera boom is at least LocalWindFarArmLength long, and ahead of the camera while it is at most
+ * LocalWindNearArmLength long, so a near (aiming or zoomed-in) camera puts more of the wind field in front of the view.
  */
 UCLASS()
 class CHARACTER3C_API ASwordShieldCharacter : public ACharacter
@@ -78,6 +120,9 @@ public:
 	/** The shield throw is being aimed: the throw action is under way and the shield is still in the hand. */
 	bool IsAimingShield() const;
 
+	/** The character's facing does not follow its movement: it is locked on, or the shield throw is under way. */
+	bool IsStrafing() const;
+
 	virtual void Tick(float DeltaSeconds) override;
 
 protected:
@@ -85,11 +130,13 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 	virtual void NotifyControllerChanged() override;
+	virtual void Landed(const FHitResult& Hit) override;
 
 private:
 	void Move(const FInputActionValue& Value);
 	void StopMoveInput();
 	void Look(const FInputActionValue& Value);
+	void CameraZoom(const FInputActionValue& Value);
 	void JumpPressed();
 	void JumpReleased();
 	void LightAttackInputStarted();
@@ -98,20 +145,47 @@ private:
 	void ChargeHoldReached();
 	void WhirlwindPressed();
 	void WhirlwindReleased();
-	void DodgePressed();
-	void SprintPressed();
-	void SprintReleased();
+	void DashPressed();
+	void DashReleased();
 	void ShieldThrowPressed();
 	void ShieldThrowReleased();
+	void LockOnPressed();
 
-	/** Sets the maximum walk speed from the sprint input, reduced while SpeedAction is the whirlwind, the charge, the shield throw or the shield recall. */
+	/**
+	 * Sets the maximum walk speed from the dash input (sprinting while it is held, unless locked on), reduced while
+	 * SpeedAction is the whirlwind, the charge, the shield throw or the shield recall.
+	 */
 	void ApplyMovementSpeed(ESwordShieldAction SpeedAction);
+
+	/**
+	 * Sets the facing outside the dash and the shield throw: toward the camera's heading while locked on (the camera
+	 * turns toward the target), toward the movement otherwise.
+	 */
+	void ApplyLocomotionFacing();
+
+	/** The lock-on target nearest the screen centre within LockOnRange, or null when there is none. */
+	TObjectPtr<USwordShieldLockOnTargetComponent> FindLockOnTarget() const;
+	void ReleaseLockOn();
+
+	/** Applies the movement speed and, outside the dash and the shield throw, the facing for the current lock-on state. */
+	void ApplyLockOnMovement();
+
+	bool IsLockedOn() const;
+
+	/** Releases the lock when its target is gone or beyond LockOnBreakRange; otherwise turns the camera toward the target. */
+	void UpdateLockOn(float DeltaSeconds);
 
 	bool IsOnGround() const;
 	bool CanStartActionFromCurrentState() const;
 
 	/** Actions whose montages carry an Action Cancel Window notify state. */
 	static bool HasCancelWindow(ESwordShieldAction Action);
+
+	/**
+	 * A light attack tap before the cancel window may wait for it: during a light attack, during the shield throw once
+	 * the shield has left the hand, and during the shield recall once it is caught.
+	 */
+	bool CanBufferLightAttack() const;
 
 	void StartLightAttack(int32 ComboIndex);
 	void StartCharge();
@@ -120,10 +194,30 @@ private:
 	void StartSpinAttack();
 	void StartWhirlwind();
 	void FinishWhirlwindAfterCurrentTurn();
-	void StartDodge();
+	void StartDash();
+
+	/** The montage of a locked-on dash in WorldDirection: forward, backward, left or right of the facing, whichever is nearest. */
+	TObjectPtr<UAnimMontage> SelectLockedOnDashMontage(const FVector& WorldDirection) const;
+
 	void StartShieldThrow();
 	void StartShieldRecall();
 	void OnThrownShieldReturned();
+
+	/**
+	 * Starts the plunge in the air: plays PlungeMontage and launches the character upward to rise to a stop over
+	 * PlungeHangTime. Returns whether it started.
+	 */
+	bool StartPlunge();
+	void StartPlungeDive();
+
+	/** While the plunge dives, starts its strike once the fall is due to reach a walkable floor within PlungeStrikeTime. */
+	void UpdatePlungeStrike();
+
+	/** Plays the plunge's land section, which strikes the sword into the ground. */
+	void StartPlungeStrike();
+
+	/** Starts Shake on the player's camera, if the character is player controlled. */
+	void StartCameraShake(const TSubclassOf<UCameraShakeBase>& Shake) const;
 
 	/**
 	 * The held shield's pivot and axes in the shield bone's frame. The thrown shield's mesh is posed like the
@@ -133,10 +227,18 @@ private:
 	TOptional<FTransform> GetShieldInBoneTransform() const;
 
 	/**
-	 * Eases the camera to its aiming placement during the shield throw and back afterwards, and pulls it back as
-	 * the returning shield closes in.
+	 * Eases the camera to the zoom distance and its over-the-shoulder placement, to its aiming placement during the
+	 * shield throw and back afterwards, and pulls it back as the returning shield closes in.
 	 */
-	void UpdateShieldCamera(float DeltaSeconds);
+	void UpdateCameraBoom(float DeltaSeconds);
+
+	/**
+	 * Places LocalWindPivot between the capsule centre and the point LocalWindCameraForwardOffset ahead of the camera
+	 * along its horizontal heading, at the capsule centre's height, weighted by the camera boom's target length (the
+	 * zoom, aim and catch placement, without camera lag or collision): all capsule at LocalWindFarArmLength and
+	 * longer, all camera at LocalWindNearArmLength and shorter.
+	 */
+	void UpdateLocalWindPivot();
 
 	/** Plays Montage as NewAction, replacing the current action. Returns the play length in seconds, or zero if it did not play. */
 	float PlayActionMontage(ESwordShieldAction NewAction, UAnimMontage& Montage);
@@ -145,7 +247,6 @@ private:
 	/** Undoes the movement changes and transient state of CurrentAction. */
 	void EndCurrentActionEffects();
 
-	TObjectPtr<UAnimMontage> SelectDodgeMontage(const FVector& WorldDirection) const;
 	TObjectPtr<UAnimInstance> GetMeshAnimInstance() const;
 
 	/** Rolls the mesh about its origin toward the inside of the current turn. */
@@ -156,6 +257,10 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Camera")
 	TObjectPtr<UCameraComponent> FollowCamera;
+
+	/** The LocalWind pivot while locally player controlled; placed every tick by UpdateLocalWindPivot. */
+	UPROPERTY(VisibleAnywhere, Category = "Local Wind")
+	TObjectPtr<USceneComponent> LocalWindPivot;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputAction> MoveAction;
@@ -172,22 +277,27 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputAction> WhirlwindAction;
 
+	/** Pressed to dash; while held, the character sprints at SprintSpeed instead of walking at WalkSpeed. */
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
-	TObjectPtr<UInputAction> DodgeAction;
-
-	/** Held to run at SprintSpeed instead of walking at WalkSpeed. */
-	UPROPERTY(EditDefaultsOnly, Category = "Input")
-	TObjectPtr<UInputAction> SprintAction;
+	TObjectPtr<UInputAction> DashAction;
 
 	/** Held to aim the shield throw and released to throw; pressed while the shield is away, recalls it. */
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputAction> ShieldThrowAction;
 
-	/** Maximum ground speed while the sprint input is not held. */
+	/** Pressed to lock on to a target, and pressed again to release it. */
+	UPROPERTY(EditDefaultsOnly, Category = "Input")
+	TObjectPtr<UInputAction> LockOnAction;
+
+	/** One-dimensional: each positive unit (a mouse wheel notch forward) moves the camera CameraZoomStep nearer. */
+	UPROPERTY(EditDefaultsOnly, Category = "Input")
+	TObjectPtr<UInputAction> CameraZoomAction;
+
+	/** Maximum ground speed while the dash input is not held, or while locked on. */
 	UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", Units = "cm/s"))
 	float WalkSpeed = 250.0f;
 
-	/** Maximum ground speed while the sprint input is held. */
+	/** Maximum ground speed while the dash input is held and not locked on; also the speed DashSpeedCurve scales. */
 	UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", Units = "cm/s"))
 	float SprintSpeed = 500.0f;
 
@@ -238,21 +348,28 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Combat|Whirlwind", meta = (ClampMin = "0", ClampMax = "1"))
 	float WhirlwindMoveSpeedScale = 0.5f;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Combat|Dodge")
-	TObjectPtr<UAnimMontage> DodgeForwardMontage;
+	/** Played for the dash, and for a locked-on dash forward. The dash lasts its play length. */
+	UPROPERTY(EditDefaultsOnly, Category = "Movement|Dash")
+	TObjectPtr<UAnimMontage> DashMontage;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Combat|Dodge")
-	TObjectPtr<UAnimMontage> DodgeBackwardMontage;
+	/** Played for a locked-on dash backward, and while locked on without movement input. The dash lasts its play length. */
+	UPROPERTY(EditDefaultsOnly, Category = "Movement|Dash")
+	TObjectPtr<UAnimMontage> DashBackwardMontage;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Combat|Dodge")
-	TObjectPtr<UAnimMontage> DodgeLeftMontage;
+	/** Played for a locked-on dash to the left. The dash lasts its play length. */
+	UPROPERTY(EditDefaultsOnly, Category = "Movement|Dash")
+	TObjectPtr<UAnimMontage> DashLeftMontage;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Combat|Dodge")
-	TObjectPtr<UAnimMontage> DodgeRightMontage;
+	/** Played for a locked-on dash to the right. The dash lasts its play length. */
+	UPROPERTY(EditDefaultsOnly, Category = "Movement|Dash")
+	TObjectPtr<UAnimMontage> DashRightMontage;
 
-	/** Horizontal distance a dodge covers over the dodge montage play length. */
-	UPROPERTY(EditDefaultsOnly, Category = "Combat|Dodge", meta = (ClampMin = "0", Units = "cm"))
-	float DodgeDistance = 250.0f;
+	/**
+	 * Dash speed as a multiple of SprintSpeed over the dash, its time running from 0 (start) to 1 (end of DashMontage).
+	 * The dash keeps its last speed when it ends. Without a curve the dash moves at SprintSpeed.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Movement|Dash")
+	TObjectPtr<UCurveFloat> DashSpeedCurve;
 
 	/**
 	 * Throw montage: ShieldRaiseSectionName leading into ShieldAimingSectionName, which is linked to itself, then
@@ -298,6 +415,66 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Combat|Shield Throw", meta = (ClampMin = "0", ClampMax = "1"))
 	float ShieldRecallMoveSpeedScale = 0.4f;
 
+	/**
+	 * Plunge montage: a start section, played while the character rises to a stop, leading into a falling section
+	 * linked to itself, then PlungeLandSectionName, played from just before landing (see PlungeStrikeTime), with an
+	 * Action Cancel Window over its recovery.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Plunge")
+	TObjectPtr<UAnimMontage> PlungeMontage;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Plunge")
+	FName PlungeLandSectionName = TEXT("Land");
+
+	/**
+	 * Time from the start of PlungeLandSectionName until its sword reaches the ground. The section starts when the
+	 * dive is due to land within this time, so the sword and the body reach the ground together.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Plunge", meta = (ClampMin = "0", Units = "s"))
+	float PlungeStrikeTime = 0.07f;
+
+	/**
+	 * Time from the start of the plunge to its dive. The character is launched upward at the speed gravity takes this
+	 * long to cancel, so it comes to a stop as the dive starts. PlungeMontage's start section lasts as long.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Plunge", meta = (ClampMin = "0.01", Units = "s"))
+	float PlungeHangTime = 0.25f;
+
+	/** Downward speed the plunge's dive starts at; gravity speeds the fall up from there. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Plunge", meta = (ClampMin = "1", Units = "cm/s"))
+	float PlungeDiveSpeed = 800.0f;
+
+	/** Played when the plunge lands. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Plunge")
+	TSubclassOf<UCameraShakeBase> PlungeLandCameraShake;
+
+	/** Nearest camera boom length the camera zoom input reaches. */
+	UPROPERTY(EditDefaultsOnly, Category = "Camera|Zoom", meta = (ClampMin = "0", Units = "cm"))
+	float CameraZoomMinArmLength = 150.0f;
+
+	/** Farthest camera boom length the camera zoom input reaches. */
+	UPROPERTY(EditDefaultsOnly, Category = "Camera|Zoom", meta = (ClampMin = "0", Units = "cm"))
+	float CameraZoomMaxArmLength = 700.0f;
+
+	/** Camera boom length change per unit of camera zoom input: one mouse wheel notch. */
+	UPROPERTY(EditDefaultsOnly, Category = "Camera|Zoom", meta = (ClampMin = "0", Units = "cm"))
+	float CameraZoomStep = 50.0f;
+
+	/** How quickly the camera eases to the zoom distance (FInterpTo speed). */
+	UPROPERTY(EditDefaultsOnly, Category = "Camera|Zoom", meta = (ClampMin = "0"))
+	float CameraZoomInterpSpeed = 10.0f;
+
+	/** Camera boom length nearer than which the camera eases over the shoulder, reaching CameraShoulderSocketOffset at CameraZoomMinArmLength. */
+	UPROPERTY(EditDefaultsOnly, Category = "Camera|Zoom", meta = (ClampMin = "0", Units = "cm"))
+	float CameraShoulderStartArmLength = 350.0f;
+
+	/**
+	 * Camera boom socket offset zoomed in to CameraZoomMinArmLength, in the boom's frame: negative Y puts the camera
+	 * over the left (shield) shoulder, positive Z raises it toward the upper body.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Camera|Zoom")
+	FVector CameraShoulderSocketOffset = FVector(0.0f, -60.0f, 30.0f);
+
 	/** Camera boom length during the shield throw. */
 	UPROPERTY(EditDefaultsOnly, Category = "Camera|Shield Aim", meta = (ClampMin = "0", Units = "cm"))
 	float AimCameraArmLength = 180.0f;
@@ -325,6 +502,37 @@ private:
 	/** Played when the shield lands back in the hand. */
 	UPROPERTY(EditDefaultsOnly, Category = "Camera|Shield Catch")
 	TSubclassOf<UCameraShakeBase> CatchCameraShake;
+
+	/** Camera boom target length at and below which the LocalWind pivot is fully ahead of the camera. */
+	UPROPERTY(EditDefaultsOnly, Category = "Local Wind", meta = (ClampMin = "0", Units = "cm"))
+	float LocalWindNearArmLength = 250.0f;
+
+	/** Camera boom target length at and above which the LocalWind pivot is at the capsule centre. */
+	UPROPERTY(EditDefaultsOnly, Category = "Local Wind", meta = (ClampMin = "0", Units = "cm"))
+	float LocalWindFarArmLength = 350.0f;
+
+	/** Horizontal distance from the camera, along its horizontal heading, to the LocalWind pivot of a near camera. */
+	UPROPERTY(EditDefaultsOnly, Category = "Local Wind", meta = (ClampMin = "0", Units = "cm"))
+	float LocalWindCameraForwardOffset = 1200.0f;
+
+	/** Largest distance from the character to a target the lock-on input locks on to. */
+	UPROPERTY(EditDefaultsOnly, Category = "Lock On", meta = (ClampMin = "0", Units = "cm"))
+	float LockOnRange = 1500.0f;
+
+	/** Distance from the character to the locked-on target beyond which the lock is released. */
+	UPROPERTY(EditDefaultsOnly, Category = "Lock On", meta = (ClampMin = "0", Units = "cm"))
+	float LockOnBreakRange = 2000.0f;
+
+	/**
+	 * Pitch added to the camera's view toward the target while locked on outside the shield throw. The camera looks
+	 * past the character, so a downward (negative) pitch shows the target above it instead of behind it.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Lock On", meta = (ClampMin = "-60", ClampMax = "0", Units = "deg"))
+	float LockOnCameraPitchOffset = -15.0f;
+
+	/** How quickly the camera turns toward the locked-on target (RInterpTo speed). */
+	UPROPERTY(EditDefaultsOnly, Category = "Lock On", meta = (ClampMin = "0"))
+	float LockOnCameraInterpSpeed = 8.0f;
 
 	/** Largest roll of the mesh into a turn. Zero disables the turn lean. The mesh rolls about its origin, so place the origin where the body touches the ground. */
 	UPROPERTY(EditDefaultsOnly, Category = "Movement|Turn Lean", meta = (ClampMin = "0", ClampMax = "60", Units = "deg"))
@@ -354,6 +562,7 @@ private:
 	bool bCancelWindowOpen = false;
 	bool bWhirlwindInputHeld = false;
 
+	/** The light attack input is held and its press counts as a tap or a hold; false for a press that plunged. */
 	bool bLightAttackInputHeld = false;
 	/** The current light attack press has been held past ChargeHoldThreshold. */
 	bool bChargeHoldReached = false;
@@ -362,16 +571,30 @@ private:
 	FTimerHandle ChargeHoldTimer;
 	FTimerHandle ChargeFullTimer;
 
-	bool bSprintInputHeld = false;
+	bool bDashInputHeld = false;
+
+	/** The target while locked on; null otherwise. */
+	TWeakObjectPtr<USwordShieldLockOnTargetComponent> LockOnTarget;
 
 	FTimerHandle WhirlwindDurationTimer;
+
+	/** Starts the plunge's dive at the end of PlungeHangTime. */
+	FTimerHandle PlungeHangTimer;
+
+	/** Stage of the plunge; meaningful while CurrentAction is Plunge. */
+	ESwordShieldPlungeStage PlungeStage = ESwordShieldPlungeStage::Rising;
 
 	/** The shield while it is away from the hand; null while it is held. */
 	UPROPERTY(Transient)
 	TObjectPtr<ASwordShieldThrownShield> ThrownShield;
 
-	/** Camera boom length and socket offset outside the shield throw and without the catch pull-back, captured at BeginPlay. */
-	float BaseCameraArmLength = 0.0f;
+	/** Camera boom length the zoom input asks for; starts at the boom's length at BeginPlay. */
+	float TargetCameraZoomArmLength = 0.0f;
+
+	/** Camera boom length outside the shield throw and without the catch pull-back, easing to TargetCameraZoomArmLength. */
+	float CameraZoomArmLength = 0.0f;
+
+	/** Camera boom socket offset outside the shield throw and zoomed out beyond CameraShoulderStartArmLength, captured at BeginPlay. */
 	FVector BaseCameraSocketOffset = FVector::ZeroVector;
 
 	/** From 0 (base camera placement) to 1 (aiming placement). */

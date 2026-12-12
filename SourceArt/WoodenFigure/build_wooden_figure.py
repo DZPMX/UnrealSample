@@ -1,11 +1,12 @@
-"""Build the wooden figure (model, skeleton, Idle/Walk/Run loops) in Blender and export it for Unreal.
+"""Build the wooden figure (model, skeleton, Idle/Walk/Run loops) and its training dummy in Blender and export them for Unreal.
 
 Run headless:
     blender --background --factory-startup --python build_wooden_figure.py -- <output_dir> [<preview_dir>]
 
 Writes <output_dir>/WoodenFigure.blend, <output_dir>/WoodenFigure.fbx, <output_dir>/WoodenShield.fbx (the shield
-alone, for the thrown shield) and <output_dir>/WoodenFigure_timings.json (cancel windows, montage sections and the
-shield release time for the Unreal montages). When <preview_dir> is given, renders a contact
+alone, for the thrown shield), <output_dir>/WoodenDummy.fbx (the training dummy), <output_dir>/WoodenFigure_timings.json (cancel windows, montage sections and the
+shield release time for the Unreal montages) and <output_dir>/WoodenFigure_DashSpeed.csv (the dash's speed over
+its animation, for the Unreal float curve). When <preview_dir> is given, renders a contact
 sheet per animation (Eevee) into it for review.
 
 Scene units are centimetres (unit scale 0.01), so the FBX declares centimetres and Unreal imports it
@@ -46,6 +47,14 @@ SWORD_BLADE = (12.0, 4.0, 84.0)
 SHIELD_SIZE = (5.0, 34.0, 46.0)                 # thickness (X), width (Y), height (Z)
 SHIELD_HAND_BIND = Vector((BODY_RADIUS + 20.0, -6.0, 56.0))
 
+# Training dummy to lock on to: a round post a little taller than the figure on a round base, with a crossbar for
+# arms along X. Its pivot is the centre of the base's bottom. The Unreal import places the lock-on point at
+# DUMMY_ARM_HEIGHT.
+DUMMY_BASE = (40.0, 8.0)        # radius, height
+DUMMY_POST = (14.0, 150.0)      # radius, height above the ground
+DUMMY_ARMS = (96.0, 9.0, 9.0)   # length (X), depth, height
+DUMMY_ARM_HEIGHT = 104.0
+
 BEVEL_WIDTH = 0.9
 WOOD_COLOR = (0.55, 0.30, 0.13, 1.0)  # linear; matches M_WoodenFigure in Unreal
 
@@ -63,7 +72,10 @@ WALK = dict(length=16, body_roll=12.0, body_lift=2.5, body_yaw=5.0, body_pitch=3
             shield_yaw=35.0, sword_pitch=6.0, hand_swing=8.0, hand_bob=3.0)
 RUN = dict(length=12, body_roll=16.0, body_lift=5.0, body_yaw=7.0, body_pitch=9.0,
            shield_yaw=45.0, sword_pitch=9.0, hand_swing=14.0, hand_bob=5.0)
-HAND_BODY_FOLLOW = 0.5  # fraction of the body roll the floating hands follow while moving (they follow its full forward lean)
+HAND_BODY_FOLLOW = 0.5  # fraction of the rocking roll the floating hands follow while moving (they follow its full lean)
+# Walk and Run head forward. While locked on, the figure also walks and runs backward and sideways with the same
+# gait, leaning toward its heading (degrees from the front, positive to the right) instead of forward.
+LOCOMOTION_HEADINGS = {"": 0.0, "Backward": 180.0, "Left": -90.0, "Right": 90.0}
 
 BONES = {
     # name: (head, tail, parent)
@@ -239,34 +251,39 @@ def build_idle(rig):
 
 
 def follow_body(position, roll, pitch):
-    """A floating hand's stance position carried along by the body's forward lean and part of its roll (rotated
-    about the body pivot), so the held sword keeps clear of the body."""
-    follow = Matrix.Rotation(math.radians(pitch), 3, "X") @ Matrix.Rotation(math.radians(roll * HAND_BODY_FOLLOW), 3, "Y")
+    """A floating hand's stance position carried along by a pitch and a roll of the body (rotated about the body
+    pivot), so the held sword keeps clear of the body."""
+    follow = Matrix.Rotation(math.radians(pitch), 3, "X") @ Matrix.Rotation(math.radians(roll), 3, "Y")
     return follow @ position
 
 
-def build_locomotion(rig, name, p):
-    """Rigid rocking gait: roll side to side on the rounded bottom, lift at each extreme, swing both hands like arms."""
+def build_locomotion(rig, name, p, heading=0.0):
+    """Rigid rocking gait: roll side to side on the rounded bottom, lift at each extreme, swing both hands like arms.
+    The body leans by p["body_pitch"] toward the heading: forward pitch ahead, backward behind, a roll sideways
+    (a negative roll leans to the right)."""
     new_action(rig, name, p["length"])
     stance = hand_placements(REST_POSE)
     shield_rotation, shield_position = stance["shield_hand"]
     sword_rotation, sword_position = stance["sword_hand"]
+    lean_pitch = p["body_pitch"] * math.cos(math.radians(heading))
+    lean_roll = -p["body_pitch"] * math.sin(math.radians(heading))
     for frame in range(p["length"] + 1):
         phase = 2 * math.pi * frame / p["length"]
         swing = math.sin(phase)
-        roll = p["body_roll"] * swing
+        rocking = p["body_roll"] * swing
+        roll = rocking + lean_roll
         lift = p["body_lift"] * abs(swing)
         bob = lift + p["hand_bob"] * abs(swing)
-        hand_roll = roll * HAND_BODY_FOLLOW
-        key_bone(rig, "body", frame, (p["body_pitch"], roll, p["body_yaw"] * swing), (0, 0, lift))
+        hand_roll = rocking * HAND_BODY_FOLLOW + lean_roll
+        key_bone(rig, "body", frame, (lean_pitch, roll, p["body_yaw"] * swing), (0, 0, lift))
         # The left hand turns the shield between edge-on and face-on as it swings forward and back.
         key_hand(rig, "shield_hand", frame,
-                 euler_matrix((p["body_pitch"], hand_roll, p["shield_yaw"] * swing)) @ shield_rotation,
-                 follow_body(shield_position, roll, p["body_pitch"]) + Vector((0, -p["hand_swing"] * swing, bob)))
+                 euler_matrix((lean_pitch, hand_roll, p["shield_yaw"] * swing)) @ shield_rotation,
+                 follow_body(shield_position, hand_roll, lean_pitch) + Vector((0, -p["hand_swing"] * swing, bob)))
         # The right hand swings in the opposite phase, tipping the upright sword forward and back.
         key_hand(rig, "sword_hand", frame,
-                 euler_matrix((p["body_pitch"] + p["sword_pitch"] * swing, hand_roll, 0)) @ sword_rotation,
-                 follow_body(sword_position, roll, p["body_pitch"]) + Vector((0, p["hand_swing"] * swing, bob)))
+                 euler_matrix((lean_pitch + p["sword_pitch"] * swing, hand_roll, 0)) @ sword_rotation,
+                 follow_body(sword_position, hand_roll, lean_pitch) + Vector((0, p["hand_swing"] * swing, bob)))
 
 
 # --- Attacks -------------------------------------------------------------------------------------
@@ -357,7 +374,7 @@ FINISHER_HOLD = slash_pose(68.0, 57.0, -398.0, elevation=-11.0, radius=57.0, bod
                            shield_azimuth=-78.0, shield_radius=50.0, shield_height=58.0)
 
 # Each action starts from its start pose at frame 0, then moves into each key (frame, easing, pose) in turn.
-# cancel_window_start (frames) is the end of the hold: the next combo hit, a charge, the whirlwind or a dodge
+# cancel_window_start (frames) is the end of the hold: the next combo hit, a charge, the whirlwind or a dash
 # may start from there on.
 ATTACK_1 = dict(length=24, cancel_window_start=12, start=REST_POSE, keys=[
     (3, "inout", HIT1_WINDUP),
@@ -468,6 +485,113 @@ SHIELD_RECALL = dict(length=44, sections={"Reach": 0, "Waiting": 8, "Catch": 24}
     (44, "inout", REST_POSE),
 ])
 
+# Dash, timed after a Genshin Impact dash measured frame by frame (side view, 60 fps): the body pushes off
+# leaning forward with both hands drawing back, reaches a low forward lunge with the sword and shield trailing
+# behind, glides in it, and in its last frames rises into the run's forward lean (the run loop's first pose), into
+# which the montage blends. The lean pivots about the bottom of the body, so dash_pose lifts the body to keep its
+# rounded bottom on the ground (for a forward or backward pitch and a sideways roll alike). The character is moved by a root motion source, not by the animation: "speed" is
+# the measured speed (smoothed) as (seconds, multiple of the sprint speed); it starts above the run speed, peaks
+# at 0.2 s and settles at the sprint speed by the end, where the sprint (or the run) carries on.
+def dash_pose(body_pitch, body_roll=0.0, **changes):
+    tilt_cosine = math.cos(math.radians(body_pitch)) * math.cos(math.radians(body_roll))
+    return pose(body_pitch=body_pitch, body_roll=body_roll, lift=BODY_RADIUS * (1.0 - tilt_cosine), **changes)
+
+
+DASH_PUSH = dash_pose(16.0, sword_azimuth=85.0, blade_azimuth=110.0, blade_elevation=45.0,
+                      shield_azimuth=-85.0, shield_turn=-10.0)
+DASH_LUNGE = dash_pose(32.0, sword_azimuth=118.0, sword_radius=50.0, sword_height=50.0,
+                       blade_azimuth=150.0, blade_elevation=0.0,
+                       shield_azimuth=-118.0, shield_radius=50.0, shield_height=52.0, shield_turn=-28.0)
+DASH_GLIDE = dash_pose(27.0, sword_azimuth=112.0, sword_radius=50.0, sword_height=51.0,
+                       blade_azimuth=145.0, blade_elevation=5.0,
+                       shield_azimuth=-112.0, shield_radius=50.0, shield_height=53.0, shield_turn=-24.0)
+DASH = dict(length=15, start=REST_POSE, keys=[
+    (2, "out", DASH_PUSH),
+    (5, "out", DASH_LUNGE),
+    (13, "inout", DASH_GLIDE),
+    (15, "inout", pose(body_pitch=RUN["body_pitch"])),
+], speed=[(0.0, 0.85), (0.05, 1.03), (0.1, 1.12), (0.15, 1.45), (0.2, 1.62), (0.25, 1.45), (0.3, 1.37),
+          (0.35, 1.22), (0.4, 1.12), (0.45, 1.04), (14 / FPS, 1.0), (15 / FPS, 1.0)])
+
+# Locked-on dashes keep the facing and use the forward dash's timing and speed: the backstep leans back with
+# both hands brought up in front, the sidesteps roll toward their side with both hands trailing to the other side.
+# They end in the stance, where the strafing walk takes over.
+DASH_BACKWARD = dict(length=DASH["length"], start=REST_POSE, keys=[
+    (2, "out", dash_pose(-10.0, sword_azimuth=46.0, blade_azimuth=46.0, sword_height=60.0,
+                         shield_azimuth=-46.0, shield_height=60.0)),
+    (5, "out", dash_pose(-22.0, sword_azimuth=30.0, sword_radius=50.0, sword_height=64.0,
+                         blade_azimuth=30.0, blade_elevation=75.0,
+                         shield_azimuth=-30.0, shield_radius=50.0, shield_height=62.0, shield_turn=8.0)),
+    (13, "inout", dash_pose(-16.0, sword_azimuth=36.0, sword_radius=51.0, sword_height=62.0,
+                            blade_azimuth=36.0, blade_elevation=80.0,
+                            shield_azimuth=-36.0, shield_radius=51.0, shield_height=60.0, shield_turn=6.0)),
+    (15, "inout", REST_POSE),
+])
+
+
+def sidestep(side):
+    """The sidestep to the right (side 1) or to the left (side -1). The hands do not follow the body's roll, so the
+    hand on the side it leans to moves out by SIDESTEP_LEAD_HAND_REACH per degree of lean to keep clear of it."""
+    def step_pose(lean, hand_shift, hand_height):
+        lead_radius = STANCE_HAND_RADIUS + SIDESTEP_LEAD_HAND_REACH * lean
+        return dash_pose(4.0, body_roll=-side * lean,
+                         sword_azimuth=STANCE_HAND_AZIMUTH - side * hand_shift,
+                         blade_azimuth=STANCE_HAND_AZIMUTH - side * hand_shift, sword_height=hand_height,
+                         sword_radius=lead_radius if side > 0 else STANCE_HAND_RADIUS,
+                         shield_azimuth=-STANCE_HAND_AZIMUTH - side * hand_shift, shield_height=hand_height,
+                         shield_radius=lead_radius if side < 0 else STANCE_HAND_RADIUS)
+
+    return dict(length=DASH["length"], start=REST_POSE, keys=[
+        (2, "out", step_pose(10.0, 12.0, 58.0)),
+        (5, "out", step_pose(22.0, 25.0, 62.0)),
+        (13, "inout", step_pose(17.0, 20.0, 60.0)),
+        (15, "inout", REST_POSE),
+    ])
+
+
+SIDESTEP_LEAD_HAND_REACH = 0.4  # cm per degree of lean
+DASH_LEFT = sidestep(-1)
+DASH_RIGHT = sidestep(1)
+DIRECTIONAL_DASHES = {"DashBackward": DASH_BACKWARD, "DashLeft": DASH_LEFT, "DashRight": DASH_RIGHT}
+
+# Plunge (pressing attack in the air), one action in three montage sections: an overhead cleave struck as it lands.
+# "Start" is played while the character rises to a stop: the sword is raised over the head, its blade pointing up and
+# back over the right shoulder, the shield tucked in front. "Falling" holds the raised sword, the body leaning slightly
+# forward, with a slight flutter, and loops while the character dives. "Land" swings the sword down in front in two
+# frames and strikes its tip about 10-20 cm into the ground some 1.5 m ahead at the strike frame, the body pitched
+# forward over it on its rounded bottom (as in the dash) and the shield swung back, then it recovers to the stance.
+# The Unreal import sets the character's PlungeHangTime from the "Start" section (the rise lasts as long) and its
+# PlungeStrikeTime from the strike frame: "Land" starts that long before the character lands, so the sword reaches
+# the ground with the body. cancel_window_start (frames) is the end of the hold after the strike, as in the light attacks.
+PLUNGE_RAISE = pose(body_pitch=-8.0,
+                    sword_azimuth=15.0, sword_radius=34.0, sword_height=124.0, blade_azimuth=-10.0, blade_elevation=125.0,
+                    shield_azimuth=-40.0, shield_radius=46.0, shield_height=74.0, shield_turn=15.0)
+PLUNGE_FALL = pose(body_pitch=6.0,
+                   sword_azimuth=15.0, sword_radius=34.0, sword_height=126.0, blade_azimuth=-10.0, blade_elevation=132.0,
+                   shield_azimuth=-45.0, shield_radius=46.0, shield_height=70.0, shield_turn=15.0)
+PLUNGE_FALL_FLUTTER = dict(PLUNGE_FALL, body_roll=1.5, sword_height=124.0, shield_height=71.5)
+
+
+def plunge_strike_pose(body_pitch, sword_height, blade_elevation):
+    """The sword struck into the ground in front; the shield swung back on the left."""
+    return dash_pose(body_pitch, sword_azimuth=8.0, sword_radius=50.0, sword_height=sword_height,
+                     blade_azimuth=8.0, blade_elevation=blade_elevation,
+                     shield_azimuth=-105.0, shield_radius=50.0, shield_height=62.0, shield_turn=25.0)
+
+
+PLUNGE_STRIKE_FRAME = 15
+PLUNGE = dict(length=29, sections={"Start": 0, "Falling": 7, "Land": 13}, strike=PLUNGE_STRIKE_FRAME,
+              cancel_window_start=21, start=REST_POSE, keys=[
+    (5, "out", PLUNGE_RAISE),
+    (7, "inout", PLUNGE_FALL),
+    (10, "inout", PLUNGE_FALL_FLUTTER),
+    (13, "inout", PLUNGE_FALL),
+    (PLUNGE_STRIKE_FRAME, "in", plunge_strike_pose(26.0, 70.0, -10.0)),
+    (16, "out", plunge_strike_pose(30.0, 71.0, -8.0)),   # overshoot
+    (21, "out", plunge_strike_pose(23.0, 72.0, -14.0)),  # hold
+    (29, "inout", REST_POSE),
+])
+
 # Whirlwind: continuous turning at a constant rate, one turn per loop.
 WHIRLWIND = dict(length=15, sword=dict(azimuth=90.0, height=64.0, elevation=-8.0, radius=55.0),
                  shield_azimuth=-95.0, shield_radius=46.0, body_wobble=2.0)
@@ -564,9 +688,21 @@ def write_timings(path):
                          "cancel_window_start": SHIELD_THROW["cancel_window_start"] / FPS},
         "shield_recall": {"sections": {name: frame / FPS for name, frame in SHIELD_RECALL["sections"].items()},
                           "cancel_window_start": SHIELD_RECALL["cancel_window_start"] / FPS},
+        "plunge": {"sections": {name: frame / FPS for name, frame in PLUNGE["sections"].items()},
+                   "strike_time": (PLUNGE["strike"] - PLUNGE["sections"]["Land"]) / FPS,
+                   "cancel_window_start": PLUNGE["cancel_window_start"] / FPS},
     }
     with open(path, "w", encoding="utf-8") as stream:
         json.dump(timings, stream, indent=2)
+
+
+def write_dash_speed(path):
+    """The dash speed as CSV rows "time,multiple of the sprint speed", with time running from 0 to 1 over the dash
+    animation: the root motion source evaluates its strength curve at the fraction of its duration elapsed."""
+    duration = DASH["length"] / FPS
+    with open(path, "w", encoding="utf-8", newline="") as stream:
+        for seconds, multiple in DASH["speed"]:
+            stream.write(f"{seconds / duration:.4f},{multiple:.3f}\n")
 
 
 def bind_mesh(mesh, rig):
@@ -599,6 +735,50 @@ def export_shield_mesh(path, material):
         filepath=path, use_selection=True, object_types={"MESH"},
         apply_scale_options="FBX_SCALE_NONE", bake_anim=False, mesh_smooth_type="FACE")
     bpy.data.objects.remove(shield)
+
+
+def add_cylinder(name, radius, height, bottom, material):
+    """An upright cylinder with bevelled rims, smooth sides and flat caps."""
+    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=radius, depth=height, location=(0.0, 0.0, bottom + height / 2))
+    obj = bpy.context.active_object
+    obj.name = name
+    bevel = obj.modifiers.new("Bevel", "BEVEL")
+    bevel.width = BEVEL_WIDTH * 2.0
+    bevel.segments = 2
+    bpy.ops.object.modifier_apply(modifier=bevel.name)
+    for polygon in obj.data.polygons:
+        polygon.use_smooth = abs(polygon.normal.z) < 0.5
+    obj.data.materials.append(material)
+    return obj
+
+
+def build_dummy(material):
+    """The training dummy as one mesh object, its pivot at the centre of the base's bottom."""
+    parts = [
+        add_cylinder("DummyBase", DUMMY_BASE[0], DUMMY_BASE[1], 0.0, material),
+        add_cylinder("DummyPost", DUMMY_POST[0], DUMMY_POST[1] - DUMMY_BASE[1], DUMMY_BASE[1], material),
+        add_box("DummyArms", DUMMY_ARMS, (0.0, 0.0, DUMMY_ARM_HEIGHT), material),
+    ]
+    bpy.ops.object.select_all(action="DESELECT")
+    for part in parts:
+        part.select_set(True)
+    bpy.context.view_layer.objects.active = parts[0]
+    bpy.ops.object.join()
+    dummy = parts[0]
+    dummy.name = "SM_WoodenDummy"
+    return dummy
+
+
+def export_dummy_mesh(path, material):
+    """The training dummy, exported with the figure's axis settings."""
+    dummy = build_dummy(material)
+    bpy.ops.object.select_all(action="DESELECT")
+    dummy.select_set(True)
+    bpy.context.view_layer.objects.active = dummy
+    bpy.ops.export_scene.fbx(
+        filepath=path, use_selection=True, object_types={"MESH"},
+        apply_scale_options="FBX_SCALE_NONE", bake_anim=False, mesh_smooth_type="FACE")
+    bpy.data.objects.remove(dummy)
 
 
 # --- Preview -------------------------------------------------------------------------------------
@@ -687,17 +867,33 @@ def render_previews(scene, rig, preview_dir):
         ("Idle", evenly(IDLE["length"]), ["front"]),
         ("Walk", evenly(WALK["length"]), ["front", "back", "side"]),
         ("Run", evenly(RUN["length"]), ["front"]),
+        ("WalkBackward", evenly(WALK["length"]), ["side"]),
+        ("RunBackward", evenly(RUN["length"]), ["side"]),
+        *[(f"{gait}{side}", evenly(spec["length"]), ["back"])
+          for gait, spec in (("Walk", WALK), ("Run", RUN)) for side in ("Left", "Right")],
         *[(name, key_frames(spec), ["high"]) for name, spec in LIGHT_ATTACKS.items()],
         ("Charge", evenly(CHARGE["enter_length"] + 2 * CHARGE["loop_length"]), ["high"]),
         ("SpinAttack", key_frames(SPIN_ATTACK), ["high"]),
         ("ShieldThrow", key_frames(SHIELD_THROW), ["high"]),
         ("ShieldRecall", key_frames(SHIELD_RECALL), ["high"]),
         ("Whirlwind", evenly(WHIRLWIND["length"]), ["high"]),
+        ("Dash", key_frames(DASH), ["side", "high"]),
+        ("DashBackward", key_frames(DASH_BACKWARD), ["side", "high"]),
+        ("DashLeft", key_frames(DASH_LEFT), ["back", "high"]),
+        ("DashRight", key_frames(DASH_RIGHT), ["back", "high"]),
+        ("Plunge", key_frames(PLUNGE), ["side", "front"]),
     ]
     for action_name, frames, view_names in sheets:
         for view_name in view_names:
             aim_camera(camera, views[view_name])
             render_sheet(scene, rig, action_name, frames, os.path.join(preview_dir, f"{action_name}_{view_name}"))
+
+    # The dummy beside the figure in its stance, for size.
+    dummy = build_dummy(bpy.data.materials["M_Wood"])
+    dummy.location = (-130.0, 0.0, 0.0)
+    aim_camera(camera, (-140, -420, 140), target=(-65, 0, 75))
+    render_sheet(scene, rig, "Idle", [0], os.path.join(preview_dir, "Dummy_front"), columns=1)
+    bpy.data.objects.remove(dummy)
 
 
 def main():
@@ -712,8 +908,9 @@ def main():
     rig = build_armature()
     bind_mesh(mesh, rig)
     build_idle(rig)
-    build_locomotion(rig, "Walk", WALK)
-    build_locomotion(rig, "Run", RUN)
+    for suffix, heading in LOCOMOTION_HEADINGS.items():
+        build_locomotion(rig, "Walk" + suffix, WALK, heading)
+        build_locomotion(rig, "Run" + suffix, RUN, heading)
     for name, spec in LIGHT_ATTACKS.items():
         build_keyed_action(rig, name, spec)
     build_charge(rig)
@@ -721,6 +918,10 @@ def main():
     build_whirlwind(rig)
     build_keyed_action(rig, "ShieldThrow", SHIELD_THROW)
     build_keyed_action(rig, "ShieldRecall", SHIELD_RECALL)
+    build_keyed_action(rig, "Dash", DASH)
+    for name, spec in DIRECTIONAL_DASHES.items():
+        build_keyed_action(rig, name, spec)
+    build_keyed_action(rig, "Plunge", PLUNGE)
     rig.animation_data.action = bpy.data.actions["Idle"]
     scene.frame_start, scene.frame_end = 0, IDLE["length"]
 
@@ -728,7 +929,9 @@ def main():
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(output_dir, "WoodenFigure.blend"))
     export_fbx(os.path.join(output_dir, "WoodenFigure.fbx"), mesh, rig)
     export_shield_mesh(os.path.join(output_dir, "WoodenShield.fbx"), material)
+    export_dummy_mesh(os.path.join(output_dir, "WoodenDummy.fbx"), material)
     write_timings(os.path.join(output_dir, "WoodenFigure_timings.json"))
+    write_dash_speed(os.path.join(output_dir, "WoodenFigure_DashSpeed.csv"))
     if preview_dir:
         os.makedirs(preview_dir, exist_ok=True)
         render_previews(scene, rig, preview_dir)

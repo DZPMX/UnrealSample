@@ -7,6 +7,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Curves/CurveFloat.h"
 #include "EnhancedInputComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
@@ -15,17 +16,21 @@
 #include "GameFramework/RootMotionSource.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputActionValue.h"
+#include "KismetAnimationLibrary.h"
 #include "LocalWindSubsystem.h"
 #include "SwordShieldCatchCameraShake.h"
+#include "SwordShieldLockOnTargetComponent.h"
+#include "SwordShieldPlungeCameraShake.h"
 #include "SwordShieldThrownShield.h"
 #include "TimerManager.h"
+#include "UObject/UObjectIterator.h"
 
 namespace SwordShieldCharacter
 {
-	const FName DodgeRootMotionSourceName(TEXT("SwordShieldDodge"));
+	const FName DashRootMotionSourceName(TEXT("SwordShieldDash"));
 
-	/** Half-width, in degrees from the facing direction, of the sector that selects the forward and backward dodge. */
-	constexpr float DodgeForwardSectorHalfAngle = 45.0f;
+	/** Half-width, in degrees from the facing, of the sectors that select the forward and the backward locked-on dash. */
+	constexpr float LockedOnDashForwardHalfAngle = 45.0f;
 }
 
 ASwordShieldCharacter::ASwordShieldCharacter()
@@ -56,7 +61,11 @@ ASwordShieldCharacter::ASwordShieldCharacter()
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
+	LocalWindPivot = CreateDefaultSubobject<USceneComponent>(TEXT("LocalWindPivot"));
+	LocalWindPivot->SetupAttachment(RootComponent);
+
 	CatchCameraShake = USwordShieldCatchCameraShake::StaticClass();
+	PlungeLandCameraShake = USwordShieldPlungeCameraShake::StaticClass();
 }
 
 void ASwordShieldCharacter::BeginPlay()
@@ -65,7 +74,8 @@ void ASwordShieldCharacter::BeginPlay()
 
 	MeshBaseRelativeRotation = GetMesh()->GetRelativeRotation().Quaternion();
 	PreviousYaw = GetActorRotation().Yaw;
-	BaseCameraArmLength = CameraBoom->TargetArmLength;
+	TargetCameraZoomArmLength = CameraBoom->TargetArmLength;
+	CameraZoomArmLength = TargetCameraZoomArmLength;
 	BaseCameraSocketOffset = CameraBoom->SocketOffset;
 	ApplyMovementSpeed(ESwordShieldAction::None);
 }
@@ -86,11 +96,28 @@ void ASwordShieldCharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 
 	UpdateTurnLean(DeltaSeconds);
-	UpdateShieldCamera(DeltaSeconds);
+	UpdatePlungeStrike();
+	UpdateLockOn(DeltaSeconds);
+	UpdateCameraBoom(DeltaSeconds);
+	UpdateLocalWindPivot();
 }
 
-void ASwordShieldCharacter::UpdateShieldCamera(float DeltaSeconds)
+void ASwordShieldCharacter::UpdateLocalWindPivot()
 {
+	const FVector CapsuleCenter = GetCapsuleComponent()->GetComponentLocation();
+	const FVector CameraLocation = FollowCamera->GetComponentLocation();
+	// Only the horizontal heading moves the pivot, so looking up or down keeps the ground near the field's middle.
+	const FVector AheadOfCamera = CameraLocation + FollowCamera->GetForwardVector().GetSafeNormal2D() * LocalWindCameraForwardOffset;
+	const FVector CameraPivot(AheadOfCamera.X, AheadOfCamera.Y, CapsuleCenter.Z);
+	const float CameraWeight = FMath::GetMappedRangeValueClamped(
+		FVector2f(LocalWindFarArmLength, LocalWindNearArmLength), FVector2f(0.0f, 1.0f), CameraBoom->TargetArmLength);
+	LocalWindPivot->SetWorldLocation(FMath::Lerp(CapsuleCenter, CameraPivot, CameraWeight));
+}
+
+void ASwordShieldCharacter::UpdateCameraBoom(float DeltaSeconds)
+{
+	CameraZoomArmLength = FMath::FInterpTo(CameraZoomArmLength, TargetCameraZoomArmLength, DeltaSeconds, CameraZoomInterpSpeed);
+
 	const float TargetAimBlend = CurrentAction == ESwordShieldAction::ShieldThrow ? 1.0f : 0.0f;
 	CurrentAimCameraBlend = FMath::FInterpTo(CurrentAimCameraBlend, TargetAimBlend, DeltaSeconds, AimCameraInterpSpeed);
 
@@ -104,8 +131,12 @@ void ASwordShieldCharacter::UpdateShieldCamera(float DeltaSeconds)
 	}
 
 	CurrentCatchCameraPull = FMath::FInterpTo(CurrentCatchCameraPull, TargetPull, DeltaSeconds, CatchCameraInterpSpeed);
-	CameraBoom->TargetArmLength = FMath::Lerp(BaseCameraArmLength, AimCameraArmLength, CurrentAimCameraBlend) + CurrentCatchCameraPull;
-	CameraBoom->SocketOffset = FMath::Lerp(BaseCameraSocketOffset, AimCameraSocketOffset, CurrentAimCameraBlend);
+	CameraBoom->TargetArmLength = FMath::Lerp(CameraZoomArmLength, AimCameraArmLength, CurrentAimCameraBlend) + CurrentCatchCameraPull;
+	// Zoomed in, the camera eases from behind the character to over its shoulder.
+	const float ShoulderBlend = FMath::GetMappedRangeValueClamped(
+		FVector2f(CameraShoulderStartArmLength, CameraZoomMinArmLength), FVector2f(0.0f, 1.0f), CameraZoomArmLength);
+	const FVector ZoomSocketOffset = FMath::Lerp(BaseCameraSocketOffset, CameraShoulderSocketOffset, ShoulderBlend);
+	CameraBoom->SocketOffset = FMath::Lerp(ZoomSocketOffset, AimCameraSocketOffset, CurrentAimCameraBlend);
 }
 
 void ASwordShieldCharacter::UpdateTurnLean(float DeltaSeconds)
@@ -136,17 +167,18 @@ void ASwordShieldCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInp
 	EnhancedInput->BindAction(MoveAction, ETriggerEvent::Triggered, this, &ASwordShieldCharacter::Move);
 	EnhancedInput->BindAction(MoveAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::StopMoveInput);
 	EnhancedInput->BindAction(LookAction, ETriggerEvent::Triggered, this, &ASwordShieldCharacter::Look);
+	EnhancedInput->BindAction(CameraZoomAction, ETriggerEvent::Triggered, this, &ASwordShieldCharacter::CameraZoom);
 	EnhancedInput->BindAction(JumpAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::JumpPressed);
 	EnhancedInput->BindAction(JumpAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::JumpReleased);
 	EnhancedInput->BindAction(LightAttackAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::LightAttackInputStarted);
 	EnhancedInput->BindAction(LightAttackAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::LightAttackInputReleased);
 	EnhancedInput->BindAction(WhirlwindAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::WhirlwindPressed);
 	EnhancedInput->BindAction(WhirlwindAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::WhirlwindReleased);
-	EnhancedInput->BindAction(DodgeAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::DodgePressed);
-	EnhancedInput->BindAction(SprintAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::SprintPressed);
-	EnhancedInput->BindAction(SprintAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::SprintReleased);
+	EnhancedInput->BindAction(DashAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::DashPressed);
+	EnhancedInput->BindAction(DashAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::DashReleased);
 	EnhancedInput->BindAction(ShieldThrowAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::ShieldThrowPressed);
 	EnhancedInput->BindAction(ShieldThrowAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::ShieldThrowReleased);
+	EnhancedInput->BindAction(LockOnAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::LockOnPressed);
 }
 
 void ASwordShieldCharacter::NotifyControllerChanged()
@@ -160,7 +192,7 @@ void ASwordShieldCharacter::NotifyControllerChanged()
 
 	if (const TObjectPtr<ULocalWindSubsystem> LocalWind = GetWorld()->GetSubsystem<ULocalWindSubsystem>())
 	{
-		LocalWind->SetPivotComponent(GetCapsuleComponent());
+		LocalWind->SetPivotComponent(LocalWindPivot);
 	}
 }
 
@@ -189,9 +221,27 @@ void ASwordShieldCharacter::StopMoveInput()
 
 void ASwordShieldCharacter::Look(const FInputActionValue& Value)
 {
+	// While locked on, the camera turns toward the target instead.
+	if (IsLockedOn())
+	{
+		return;
+	}
+
 	const FVector2D Input = Value.Get<FVector2D>();
 	AddControllerYawInput(Input.X);
 	AddControllerPitchInput(Input.Y);
+}
+
+void ASwordShieldCharacter::CameraZoom(const FInputActionValue& Value)
+{
+	// The shield throw's aiming placement keeps its own distance.
+	if (CurrentAction == ESwordShieldAction::ShieldThrow)
+	{
+		return;
+	}
+
+	TargetCameraZoomArmLength = FMath::Clamp(TargetCameraZoomArmLength - Value.Get<float>() * CameraZoomStep,
+		CameraZoomMinArmLength, CameraZoomMaxArmLength);
 }
 
 void ASwordShieldCharacter::JumpPressed()
@@ -209,6 +259,12 @@ void ASwordShieldCharacter::JumpReleased()
 
 void ASwordShieldCharacter::LightAttackInputStarted()
 {
+	// In the air the press plunges at once; it is then neither a tap nor a hold.
+	if (CurrentAction == ESwordShieldAction::None && !IsOnGround() && StartPlunge())
+	{
+		return;
+	}
+
 	bLightAttackInputHeld = true;
 	bChargeHoldReached = false;
 	GetWorldTimerManager().SetTimer(ChargeHoldTimer, this, &ASwordShieldCharacter::ChargeHoldReached, ChargeHoldThreshold, false);
@@ -225,6 +281,12 @@ void ASwordShieldCharacter::ChargeHoldReached()
 
 void ASwordShieldCharacter::LightAttackInputReleased()
 {
+	if (!bLightAttackInputHeld)
+	{
+		return;
+	}
+
+	const bool bTapped = !bChargeHoldReached;
 	bLightAttackInputHeld = false;
 	bChargeHoldReached = false;
 	GetWorldTimerManager().ClearTimer(ChargeHoldTimer);
@@ -232,7 +294,7 @@ void ASwordShieldCharacter::LightAttackInputReleased()
 	{
 		ReleaseCharge();
 	}
-	else
+	else if (bTapped)
 	{
 		LightAttackTapped();
 	}
@@ -242,7 +304,10 @@ void ASwordShieldCharacter::LightAttackTapped()
 {
 	if (HasCancelWindow(CurrentAction) && !bCancelWindowOpen)
 	{
-		bLightAttackBuffered = true;
+		if (CanBufferLightAttack())
+		{
+			bLightAttackBuffered = true;
+		}
 		return;
 	}
 
@@ -273,24 +338,22 @@ void ASwordShieldCharacter::WhirlwindReleased()
 	}
 }
 
-void ASwordShieldCharacter::DodgePressed()
+void ASwordShieldCharacter::DashPressed()
 {
+	bDashInputHeld = true;
+	ApplyMovementSpeed(CurrentAction);
+
+	// The dash only starts on the ground, also when it cancels an action that went on after walking off a ledge.
 	const bool bCancelsLoopingAction = CurrentAction == ESwordShieldAction::Whirlwind || CurrentAction == ESwordShieldAction::Charge;
-	if (bCancelsLoopingAction || CanStartActionFromCurrentState())
+	if (IsOnGround() && (bCancelsLoopingAction || CanStartActionFromCurrentState()))
 	{
-		StartDodge();
+		StartDash();
 	}
 }
 
-void ASwordShieldCharacter::SprintPressed()
+void ASwordShieldCharacter::DashReleased()
 {
-	bSprintInputHeld = true;
-	ApplyMovementSpeed(CurrentAction);
-}
-
-void ASwordShieldCharacter::SprintReleased()
-{
-	bSprintInputHeld = false;
+	bDashInputHeld = false;
 	ApplyMovementSpeed(CurrentAction);
 }
 
@@ -335,6 +398,125 @@ void ASwordShieldCharacter::ShieldThrowReleased()
 	}
 }
 
+void ASwordShieldCharacter::LockOnPressed()
+{
+	if (IsLockedOn())
+	{
+		ReleaseLockOn();
+		return;
+	}
+
+	LockOnTarget = FindLockOnTarget();
+	ApplyLockOnMovement();
+}
+
+TObjectPtr<USwordShieldLockOnTargetComponent> ASwordShieldCharacter::FindLockOnTarget() const
+{
+	const FVector ViewLocation = FollowCamera->GetComponentLocation();
+	const FVector ViewDirection = FollowCamera->GetForwardVector();
+	TObjectPtr<USwordShieldLockOnTargetComponent> NearestTarget;
+	// The cosine of the angle between the view axis and a target: the largest is nearest the screen centre, and a
+	// target behind the camera has none above zero.
+	double NearestTargetAlignment = 0.0;
+	for (const TObjectPtr<USwordShieldLockOnTargetComponent> Candidate : TObjectRange<USwordShieldLockOnTargetComponent>())
+	{
+		if (Candidate->GetWorld() != GetWorld() || !Candidate->IsRegistered() || Candidate->GetOwner() == this
+			|| FVector::Dist(GetActorLocation(), Candidate->GetComponentLocation()) > LockOnRange)
+		{
+			continue;
+		}
+
+		const FVector CandidateLocation = Candidate->GetComponentLocation();
+		const double Alignment = FVector::DotProduct(ViewDirection, (CandidateLocation - ViewLocation).GetSafeNormal());
+		if (Alignment <= NearestTargetAlignment)
+		{
+			continue;
+		}
+
+		// The target must be in view: nothing but the character and the target's own actor blocks the line to it.
+		FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(SwordShieldLockOnView), false, this);
+		QueryParams.AddIgnoredActor(Candidate->GetOwner());
+		if (GetWorld()->LineTraceTestByChannel(ViewLocation, CandidateLocation, ECC_Visibility, QueryParams))
+		{
+			continue;
+		}
+
+		NearestTarget = Candidate;
+		NearestTargetAlignment = Alignment;
+	}
+	return NearestTarget;
+}
+
+void ASwordShieldCharacter::ReleaseLockOn()
+{
+	LockOnTarget.Reset();
+	ApplyLockOnMovement();
+}
+
+void ASwordShieldCharacter::ApplyLockOnMovement()
+{
+	ApplyMovementSpeed(CurrentAction);
+	// The dash and the shield throw set their own facing and restore the locomotion facing when they end.
+	if (CurrentAction != ESwordShieldAction::Dash && CurrentAction != ESwordShieldAction::ShieldThrow)
+	{
+		ApplyLocomotionFacing();
+	}
+}
+
+bool ASwordShieldCharacter::IsLockedOn() const
+{
+	return LockOnTarget.IsValid();
+}
+
+void ASwordShieldCharacter::UpdateLockOn(float DeltaSeconds)
+{
+	if (LockOnTarget.IsExplicitlyNull())
+	{
+		return;
+	}
+
+	const TObjectPtr<USwordShieldLockOnTargetComponent> Target = LockOnTarget.Get();
+	if (!Target || !Target->IsRegistered() || FVector::Dist(GetActorLocation(), Target->GetComponentLocation()) > LockOnBreakRange)
+	{
+		ReleaseLockOn();
+		return;
+	}
+
+	const TObjectPtr<AController> CharacterController = GetController();
+	if (!CharacterController)
+	{
+		return;
+	}
+
+	const FVector TargetLocation = Target->GetComponentLocation();
+	FRotator ViewRotation;
+	if (CurrentAction == ESwordShieldAction::ShieldThrow)
+	{
+		// Aiming, the camera looks at the target from where it is, so the aim through the screen centre falls on it.
+		ViewRotation = (TargetLocation - FollowCamera->GetComponentLocation()).Rotation();
+	}
+	else
+	{
+		// The camera looks past the character along the line from the character to the target, tilted down so the
+		// target shows above the character. The character faces the camera's heading, so it faces the target.
+		ViewRotation = (TargetLocation - CameraBoom->GetComponentLocation()).Rotation();
+		ViewRotation.Pitch += LockOnCameraPitchOffset;
+	}
+	CharacterController->SetControlRotation(FMath::RInterpTo(CharacterController->GetControlRotation(), ViewRotation, DeltaSeconds, LockOnCameraInterpSpeed));
+}
+
+bool ASwordShieldCharacter::IsStrafing() const
+{
+	return IsLockedOn() || CurrentAction == ESwordShieldAction::ShieldThrow;
+}
+
+void ASwordShieldCharacter::ApplyLocomotionFacing()
+{
+	const bool bLockedOn = IsLockedOn();
+	GetCharacterMovement()->bOrientRotationToMovement = !bLockedOn;
+	GetCharacterMovement()->bUseControllerDesiredRotation = bLockedOn;
+}
+
 void ASwordShieldCharacter::ApplyMovementSpeed(ESwordShieldAction SpeedAction)
 {
 	float SpeedScale = 1.0f;
@@ -354,7 +536,7 @@ void ASwordShieldCharacter::ApplyMovementSpeed(ESwordShieldAction SpeedAction)
 	{
 		SpeedScale = ShieldRecallMoveSpeedScale;
 	}
-	GetCharacterMovement()->MaxWalkSpeed = (bSprintInputHeld ? SprintSpeed : WalkSpeed) * SpeedScale;
+	GetCharacterMovement()->MaxWalkSpeed = (bDashInputHeld && !IsLockedOn() ? SprintSpeed : WalkSpeed) * SpeedScale;
 }
 
 bool ASwordShieldCharacter::IsOnGround() const
@@ -374,7 +556,26 @@ bool ASwordShieldCharacter::CanStartActionFromCurrentState() const
 bool ASwordShieldCharacter::HasCancelWindow(ESwordShieldAction Action)
 {
 	return Action == ESwordShieldAction::LightAttack || Action == ESwordShieldAction::ShieldThrow
-		|| Action == ESwordShieldAction::ShieldRecall;
+		|| Action == ESwordShieldAction::ShieldRecall || Action == ESwordShieldAction::Plunge;
+}
+
+bool ASwordShieldCharacter::CanBufferLightAttack() const
+{
+	// The shield throw's aiming, the recall's wait and the plunge's fall last as long as the input is held, the shield
+	// takes or the fall takes, so a tap made then would start an attack long after it.
+	switch (CurrentAction)
+	{
+	case ESwordShieldAction::LightAttack:
+		return true;
+	case ESwordShieldAction::ShieldThrow:
+		return ThrownShield != nullptr;
+	case ESwordShieldAction::ShieldRecall:
+		return ThrownShield == nullptr;
+	case ESwordShieldAction::Plunge:
+		return IsOnGround();
+	default:
+		return false;
+	}
 }
 
 void ASwordShieldCharacter::OnCancelWindowBegin(const UAnimSequenceBase& Animation)
@@ -427,8 +628,9 @@ void ASwordShieldCharacter::StartLightAttack(int32 ComboIndex)
 	}
 
 	LightAttackComboIndex = WrappedIndex;
+	// The attack turns to the movement input, unless locked on, where the character keeps facing the target.
 	const FVector FacingDirection = MoveInputDirection.GetSafeNormal2D();
-	if (!FacingDirection.IsNearlyZero())
+	if (!IsLockedOn() && !FacingDirection.IsNearlyZero())
 	{
 		SetActorRotation(FRotator(0.0f, FacingDirection.Rotation().Yaw, 0.0f));
 	}
@@ -491,11 +693,6 @@ void ASwordShieldCharacter::StartWhirlwind()
 
 	ApplyMovementSpeed(ESwordShieldAction::Whirlwind);
 	GetWorldTimerManager().SetTimer(WhirlwindDurationTimer, this, &ASwordShieldCharacter::FinishWhirlwindAfterCurrentTurn, WhirlwindMaxDuration, false);
-
-	if (!bWhirlwindInputHeld)
-	{
-		FinishWhirlwindAfterCurrentTurn();
-	}
 }
 
 void ASwordShieldCharacter::FinishWhirlwindAfterCurrentTurn()
@@ -512,53 +709,64 @@ void ASwordShieldCharacter::FinishWhirlwindAfterCurrentTurn()
 	}
 }
 
-void ASwordShieldCharacter::StartDodge()
+void ASwordShieldCharacter::StartDash()
 {
+	// Dash toward the movement input. Without input, the dash goes straight ahead, or backs away while locked on.
+	const bool bLockedOn = IsLockedOn();
 	FVector Direction = MoveInputDirection.GetSafeNormal2D();
 	if (Direction.IsNearlyZero())
 	{
-		Direction = -GetActorForwardVector().GetSafeNormal2D();
+		Direction = GetActorForwardVector().GetSafeNormal2D() * (bLockedOn ? -1.0 : 1.0);
 	}
 
-	const TObjectPtr<UAnimMontage> Montage = SelectDodgeMontage(Direction);
+	const TObjectPtr<UAnimMontage> Montage = bLockedOn ? SelectLockedOnDashMontage(Direction) : DashMontage;
 	if (!Montage)
 	{
 		return;
 	}
 
-	const float PlayLength = PlayActionMontage(ESwordShieldAction::Dodge, *Montage);
+	const float PlayLength = PlayActionMontage(ESwordShieldAction::Dash, *Montage);
 	if (PlayLength <= 0.0f)
 	{
 		return;
 	}
 
-	GetCharacterMovement()->bOrientRotationToMovement = false;
+	// Free, the character faces the dash until it ends; locked on, it keeps facing the target.
+	if (!bLockedOn)
+	{
+		SetActorRotation(FRotator(0.0f, Direction.Rotation().Yaw, 0.0f));
+		GetCharacterMovement()->bOrientRotationToMovement = false;
+	}
 
-	const TSharedPtr<FRootMotionSource_ConstantForce> DodgeMotion = MakeShared<FRootMotionSource_ConstantForce>();
-	DodgeMotion->InstanceName = SwordShieldCharacter::DodgeRootMotionSourceName;
-	DodgeMotion->AccumulateMode = ERootMotionAccumulateMode::Override;
-	DodgeMotion->Settings.SetFlag(ERootMotionSourceSettingsFlags::IgnoreZAccumulate);
-	DodgeMotion->Duration = PlayLength;
-	DodgeMotion->Force = Direction * (DodgeDistance / PlayLength);
-	DodgeMotion->FinishVelocityParams.Mode = ERootMotionFinishVelocityMode::SetVelocity;
-	DodgeMotion->FinishVelocityParams.SetVelocity = FVector::ZeroVector;
-	GetCharacterMovement()->ApplyRootMotionSource(DodgeMotion);
+	// The dash action ends when its montage starts blending out, before its movement does; a dash started then
+	// replaces the previous one's remaining movement.
+	GetCharacterMovement()->RemoveRootMotionSource(SwordShieldCharacter::DashRootMotionSourceName);
+
+	const TSharedPtr<FRootMotionSource_ConstantForce> DashMotion = MakeShared<FRootMotionSource_ConstantForce>();
+	DashMotion->InstanceName = SwordShieldCharacter::DashRootMotionSourceName;
+	DashMotion->AccumulateMode = ERootMotionAccumulateMode::Override;
+	DashMotion->Settings.SetFlag(ERootMotionSourceSettingsFlags::IgnoreZAccumulate);
+	DashMotion->Duration = PlayLength;
+	DashMotion->Force = Direction * SprintSpeed;
+	DashMotion->StrengthOverTime = DashSpeedCurve;
+	// The movement component takes over from the dash's last speed: it sprints on while the dash input is held (and
+	// not locked on) and slows to WalkSpeed, or stops without movement input, otherwise.
+	DashMotion->FinishVelocityParams.Mode = ERootMotionFinishVelocityMode::MaintainLastRootMotionVelocity;
+	GetCharacterMovement()->ApplyRootMotionSource(DashMotion);
 }
 
-TObjectPtr<UAnimMontage> ASwordShieldCharacter::SelectDodgeMontage(const FVector& WorldDirection) const
+TObjectPtr<UAnimMontage> ASwordShieldCharacter::SelectLockedOnDashMontage(const FVector& WorldDirection) const
 {
-	const FVector LocalDirection = GetActorTransform().InverseTransformVectorNoScale(WorldDirection);
-	const float AngleFromFacing = FMath::RadiansToDegrees(FMath::Atan2(LocalDirection.Y, LocalDirection.X));
-
-	if (FMath::Abs(AngleFromFacing) <= SwordShieldCharacter::DodgeForwardSectorHalfAngle)
+	const float AngleFromFacing = UKismetAnimationLibrary::CalculateDirection(WorldDirection, GetActorRotation());
+	if (FMath::Abs(AngleFromFacing) <= SwordShieldCharacter::LockedOnDashForwardHalfAngle)
 	{
-		return DodgeForwardMontage;
+		return DashMontage;
 	}
-	if (FMath::Abs(AngleFromFacing) >= 180.0f - SwordShieldCharacter::DodgeForwardSectorHalfAngle)
+	if (FMath::Abs(AngleFromFacing) >= 180.0f - SwordShieldCharacter::LockedOnDashForwardHalfAngle)
 	{
-		return DodgeBackwardMontage;
+		return DashBackwardMontage;
 	}
-	return AngleFromFacing > 0.0f ? DodgeRightMontage : DodgeLeftMontage;
+	return AngleFromFacing > 0.0f ? DashRightMontage : DashLeftMontage;
 }
 
 void ASwordShieldCharacter::StartShieldThrow()
@@ -634,10 +842,92 @@ void ASwordShieldCharacter::OnThrownShieldReturned()
 		}
 	}
 
-	const TObjectPtr<APlayerController> PlayerController = Cast<APlayerController>(GetController());
-	if (PlayerController && PlayerController->PlayerCameraManager && CatchCameraShake)
+	StartCameraShake(CatchCameraShake);
+}
+
+bool ASwordShieldCharacter::StartPlunge()
+{
+	if (!PlungeMontage || PlayActionMontage(ESwordShieldAction::Plunge, *PlungeMontage) <= 0.0f)
 	{
-		PlayerController->PlayerCameraManager->StartCameraShake(CatchCameraShake);
+		return false;
+	}
+
+	// The plunge replaces what is left of a dash's movement (the dash action ends before its movement does).
+	GetCharacterMovement()->RemoveRootMotionSource(SwordShieldCharacter::DashRootMotionSourceName);
+	// Gravity takes PlungeHangTime to cancel this speed, so the character stops rising as the dive starts.
+	LaunchCharacter(FVector(0.0, 0.0, -GetCharacterMovement()->GetGravityZ() * PlungeHangTime), true, true);
+	GetWorldTimerManager().SetTimer(PlungeHangTimer, this, &ASwordShieldCharacter::StartPlungeDive, PlungeHangTime, false);
+	PlungeStage = ESwordShieldPlungeStage::Rising;
+	return true;
+}
+
+void ASwordShieldCharacter::StartPlungeDive()
+{
+	LaunchCharacter(FVector(0.0, 0.0, -PlungeDiveSpeed), true, true);
+	PlungeStage = ESwordShieldPlungeStage::Diving;
+}
+
+void ASwordShieldCharacter::UpdatePlungeStrike()
+{
+	if (CurrentAction != ESwordShieldAction::Plunge || PlungeStage != ESwordShieldPlungeStage::Diving)
+	{
+		return;
+	}
+
+	// The distance the fall covers within PlungeStrikeTime at its current speed under gravity.
+	const TObjectPtr<UCharacterMovementComponent> Movement = GetCharacterMovement();
+	const double FallSpeed = FMath::Max(0.0, -GetVelocity().Z);
+	const double Gravity = -Movement->GetGravityZ();
+	const double StrikeFallDistance = FallSpeed * PlungeStrikeTime + 0.5 * Gravity * FMath::Square(PlungeStrikeTime);
+	if (StrikeFallDistance <= 0.0)
+	{
+		return;
+	}
+
+	// The movement component's own floor query, so that the floor found is one the character lands on.
+	FFindFloorResult Floor;
+	Movement->ComputeFloorDist(GetCapsuleComponent()->GetComponentLocation(), 0.0f, static_cast<float>(StrikeFallDistance),
+		Floor, GetCapsuleComponent()->GetScaledCapsuleRadius());
+	if (Floor.IsWalkableFloor())
+	{
+		StartPlungeStrike();
+	}
+}
+
+void ASwordShieldCharacter::StartPlungeStrike()
+{
+	PlungeStage = ESwordShieldPlungeStage::Striking;
+	if (const TObjectPtr<UAnimInstance> AnimInstance = GetMeshAnimInstance())
+	{
+		AnimInstance->Montage_JumpToSection(PlungeLandSectionName, PlungeMontage);
+	}
+}
+
+void ASwordShieldCharacter::Landed(const FHitResult& Hit)
+{
+	Super::Landed(Hit);
+
+	if (CurrentAction != ESwordShieldAction::Plunge)
+	{
+		return;
+	}
+
+	// The strike has usually started just before landing; landing during the rise, or onto ground the dive did not
+	// see coming, starts it now.
+	GetWorldTimerManager().ClearTimer(PlungeHangTimer);
+	if (PlungeStage != ESwordShieldPlungeStage::Striking)
+	{
+		StartPlungeStrike();
+	}
+	StartCameraShake(PlungeLandCameraShake);
+}
+
+void ASwordShieldCharacter::StartCameraShake(const TSubclassOf<UCameraShakeBase>& Shake) const
+{
+	const TObjectPtr<APlayerController> PlayerController = Cast<APlayerController>(GetController());
+	if (PlayerController && PlayerController->PlayerCameraManager && Shake)
+	{
+		PlayerController->PlayerCameraManager->StartCameraShake(Shake);
 	}
 }
 
@@ -711,8 +1001,7 @@ void ASwordShieldCharacter::EndCurrentActionEffects()
 		bLightAttackBuffered = false;
 		bCancelWindowOpen = false;
 		ApplyMovementSpeed(ESwordShieldAction::None);
-		GetCharacterMovement()->bOrientRotationToMovement = true;
-		GetCharacterMovement()->bUseControllerDesiredRotation = false;
+		ApplyLocomotionFacing();
 		break;
 	case ESwordShieldAction::ShieldRecall:
 		bLightAttackBuffered = false;
@@ -728,8 +1017,13 @@ void ASwordShieldCharacter::EndCurrentActionEffects()
 		bChargeFull = false;
 		ApplyMovementSpeed(ESwordShieldAction::None);
 		break;
-	case ESwordShieldAction::Dodge:
-		GetCharacterMovement()->bOrientRotationToMovement = true;
+	case ESwordShieldAction::Dash:
+		ApplyLocomotionFacing();
+		break;
+	case ESwordShieldAction::Plunge:
+		GetWorldTimerManager().ClearTimer(PlungeHangTimer);
+		bLightAttackBuffered = false;
+		bCancelWindowOpen = false;
 		break;
 	default:
 		break;

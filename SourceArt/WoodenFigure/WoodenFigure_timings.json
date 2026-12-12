@@ -26,5 +26,14 @@
       "Catch": 0.8
     },
     "cancel_window_start": 1.1666666666666667
+  },
+  "plunge": {
+    "sections": {
+      "Start": 0.0,
+      "Falling": 0.23333333333333334,
+      "Land": 0.43333333333333335
+    },
+    "strike_time": 0.06666666666666667,
+    "cancel_window_start": 0.7
   }
 }

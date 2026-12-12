@@ -5,6 +5,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "GameFramework/WorldSettings.h"
 #include "Math/OrientedBox.h"
 
 namespace SwordShieldThrownShield
@@ -63,6 +64,9 @@ void ASwordShieldThrownShield::Launch(const FVector& AimOrigin, const FVector& A
 	CatchBone = InCatchBone;
 	ShieldInBone = InShieldInBone;
 	Collision->IgnoreActorWhenMoving(InCatchMesh.GetOwner(), true);
+	// The return reads the hand's pose: once the mesh has ticked it is the pose of this frame (the mesh's tick
+	// completes only when its animation has been evaluated).
+	AddTickPrerequisiteComponent(&InCatchMesh);
 
 	SetActorTransform(GetCatchTransform());
 	ReleaseRotation = GetActorQuat();
@@ -142,6 +146,7 @@ void ASwordShieldThrownShield::Tick(float DeltaSeconds)
 	case EState::Returning:
 		TickReturning(DeltaSeconds);
 		break;
+	case EState::Lost:
 	case EState::Lodged:
 		break;
 	}
@@ -168,12 +173,21 @@ void ASwordShieldThrownShield::TickFlying(float DeltaSeconds)
 		return;
 	}
 	DistanceTravelled += Step.Size();
+
+	// Below the world's kill height nothing is left to hit: the shield stops there until it is recalled.
+	const TObjectPtr<AWorldSettings> WorldSettings = GetWorldSettings();
+	if (WorldSettings->AreWorldBoundsChecksEnabled() && GetActorLocation().Z < WorldSettings->KillZ)
+	{
+		Velocity = FVector::ZeroVector;
+		State = EState::Lost;
+		StateTime = 0.0f;
+	}
 }
 
 void ASwordShieldThrownShield::Lodge(const FHitResult& Hit)
 {
-	LodgeStartLocation = GetActorLocation();
-	LodgedRotation = GetActorQuat();
+	const FVector HitLocation = GetActorLocation();
+	const FQuat HitRotation = GetActorQuat();
 
 	// Depth to dig along the surface normal: from where the shield's farthest point toward the surface is now to
 	// EmbedDepth past the surface.
@@ -181,20 +195,32 @@ void ASwordShieldThrownShield::Lodge(const FHitResult& Hit)
 		: FVector(SwordShieldThrownShield::CollisionRadius);
 	FOrientedBox Shield;
 	Shield.Center = FVector::ZeroVector;
-	Shield.AxisX = LodgedRotation.GetAxisX();
-	Shield.AxisY = LodgedRotation.GetAxisY();
-	Shield.AxisZ = LodgedRotation.GetAxisZ();
+	Shield.AxisX = HitRotation.GetAxisX();
+	Shield.AxisY = HitRotation.GetAxisY();
+	Shield.AxisZ = HitRotation.GetAxisZ();
 	Shield.ExtentX = Extent.X;
 	Shield.ExtentY = Extent.Y;
 	Shield.ExtentZ = Extent.Z;
 	const float ReachTowardSurface = Shield.Project(-Hit.ImpactNormal).Max;
-	const double DistanceToSurface = FVector::DotProduct(LodgeStartLocation - Hit.ImpactPoint, Hit.ImpactNormal);
+	const double DistanceToSurface = FVector::DotProduct(HitLocation - Hit.ImpactPoint, Hit.ImpactNormal);
 	const double DigDepth = DistanceToSurface - ReachTowardSurface + EmbedDepth;
 
 	// Per unit of depth: one unit straight in, plus the along-surface part (at most one unit) of the flight direction.
 	const FVector AlongSurface = FVector::VectorPlaneProject(Velocity.GetSafeNormal(), Hit.ImpactNormal);
-	LodgedLocation = LodgeStartLocation + (AlongSurface - Hit.ImpactNormal) * DigDepth;
-	PullOutDirection = Hit.ImpactNormal;
+	const FVector WorldLodgedLocation = HitLocation + (AlongSurface - Hit.ImpactNormal) * DigDepth;
+
+	// The shield stays in what it hit, also when that moves.
+	const TObjectPtr<UPrimitiveComponent> Surface = Hit.GetComponent();
+	FTransform SurfaceTransform = FTransform::Identity;
+	if (Surface)
+	{
+		AttachToComponent(Surface, FAttachmentTransformRules::KeepWorldTransform);
+		SurfaceTransform = Surface->GetComponentTransform();
+	}
+	LodgeStartLocation = SurfaceTransform.InverseTransformPosition(HitLocation);
+	LodgedLocation = SurfaceTransform.InverseTransformPosition(WorldLodgedLocation);
+	LodgedRotation = SurfaceTransform.InverseTransformRotation(HitRotation);
+	PullOutOffset = SurfaceTransform.InverseTransformVector(Hit.ImpactNormal * EmbedDepth);
 
 	Velocity = FVector::ZeroVector;
 	State = EState::Lodging;
@@ -205,7 +231,7 @@ void ASwordShieldThrownShield::TickLodging()
 {
 	const float Alpha = FMath::Clamp(StateTime / LodgeTime, 0.0f, 1.0f);
 	const float Eased = FMath::InterpEaseOut(0.0f, 1.0f, Alpha, SwordShieldThrownShield::EaseExponent);
-	SetActorLocation(FMath::Lerp(LodgeStartLocation, LodgedLocation, Eased));
+	SetActorRelativeLocation(FMath::Lerp(LodgeStartLocation, LodgedLocation, Eased));
 
 	if (Alpha >= 1.0f)
 	{
@@ -219,8 +245,8 @@ void ASwordShieldThrownShield::TickWobbling()
 	const float Alpha = FMath::Clamp(StateTime / WobbleTime, 0.0f, 1.0f);
 	const float Angle = WobbleAngle * (1.0f - Alpha) * FMath::Sin(UE_TWO_PI * WobbleFrequency * StateTime);
 	const FQuat Wobble(LodgedRotation.GetAxisY(), FMath::DegreesToRadians(Angle));
-	const FVector PullOut = PullOutDirection * EmbedDepth * FMath::InterpEaseIn(0.0f, 1.0f, Alpha, SwordShieldThrownShield::EaseExponent);
-	SetActorLocationAndRotation(LodgedLocation + PullOut, Wobble * LodgedRotation);
+	const FVector PullOut = PullOutOffset * FMath::InterpEaseIn(0.0f, 1.0f, Alpha, SwordShieldThrownShield::EaseExponent);
+	Collision->SetRelativeLocationAndRotation(LodgedLocation + PullOut, Wobble * LodgedRotation);
 
 	if (Alpha >= 1.0f)
 	{
@@ -236,6 +262,8 @@ void ASwordShieldThrownShield::BeginReturn()
 		return;
 	}
 
+	// The return flies freely, out of what the shield lodged in.
+	DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
 	ReturnStart = GetActorLocation();
 	ReturnStartRotation = GetActorQuat();
 	const FVector Target = GetCatchTransform().GetLocation();
