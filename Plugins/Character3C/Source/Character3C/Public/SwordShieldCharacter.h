@@ -12,6 +12,7 @@ class UCameraComponent;
 class UCameraShakeBase;
 class UCurveFloat;
 class UInputAction;
+class UMaterialInstanceDynamic;
 class USpringArmComponent;
 class USwordShieldLockOnTargetComponent;
 struct FInputActionValue;
@@ -29,6 +30,7 @@ enum class ESwordShieldAction : uint8
 	ShieldThrow,
 	ShieldRecall,
 	Plunge,
+	Vortex,
 };
 
 /** Stage of the plunge action. */
@@ -41,6 +43,18 @@ enum class ESwordShieldPlungeStage : uint8
 	Diving,
 	/** Playing the land section, which strikes the sword into the ground. */
 	Striking,
+};
+
+/** Stage of the vortex action. */
+UENUM()
+enum class ESwordShieldVortexStage : uint8
+{
+	/** Driving the sword into the ground; the vortex is not there yet. */
+	Planting,
+	/** The sword stands in the ground and the vortex gathers. */
+	Gathering,
+	/** Playing the burst section, which rips the sword out; the vortex bursts at its Vortex Burst notify. */
+	Bursting,
 };
 
 /**
@@ -92,6 +106,16 @@ enum class ESwordShieldPlungeStage : uint8
  * the shield closes in. The throw and the catch carry Action Cancel Window notify states like the light
  * attacks; the sword actions stay available while the shield is away.
  *
+ * Pressing the vortex input, when an action may start and the shield is in hand, plays VortexMontage: the character
+ * drives the sword into the ground and stays braced over it, unable to move, while the montage's Skill Wind windows
+ * gather the wind around it from its Vortex Plant notify on. The vortex gathers until the vortex input is pressed
+ * again: VortexBurstSectionName then rips the sword out and, at its Vortex Burst notify, the vortex bursts with the
+ * charge gathered, which rises from 0 at the plant to 1 VortexFullChargeTime later; the montage's burst wind scales
+ * its strength by that charge. The world then freezes for VortexHitStopDuration and the camera shakes. The shield's
+ * core glows with the charge (the ShieldCoreGlowParameterName parameter of the mesh's ShieldCoreMaterialSlotName
+ * material) and flashes to ShieldCoreBurstGlow at the burst. The burst section carries an Action Cancel Window
+ * notify state.
+ *
  * The camera zoom input moves the camera nearer or farther, between CameraZoomMinArmLength and
  * CameraZoomMaxArmLength; nearer than CameraShoulderStartArmLength the camera eases over the shoulder, to
  * CameraShoulderSocketOffset at the nearest. The shield throw's aiming placement keeps its own distance.
@@ -117,11 +141,20 @@ public:
 	/** Called by the Shield Release notify of Animation: the shield leaves the hand. */
 	void OnShieldReleaseNotify(const UAnimSequenceBase& Animation);
 
+	/** Called by the Vortex Plant notify of Animation: the sword is in the ground and the vortex starts gathering. */
+	void OnVortexPlantNotify(const UAnimSequenceBase& Animation);
+
+	/** Called by the Vortex Burst notify of Animation: the vortex bursts. */
+	void OnVortexBurstNotify(const UAnimSequenceBase& Animation);
+
 	/** The shield throw is being aimed: the throw action is under way and the shield is still in the hand. */
 	bool IsAimingShield() const;
 
 	/** The character's facing does not follow its movement: it is locked on, or the shield throw is under way. */
 	bool IsStrafing() const;
+
+	/** The charge, 0 to 1, the latest vortex burst was started with; the vortex montage's burst wind scales by it. */
+	float GetVortexBurstCharge() const;
 
 	virtual void Tick(float DeltaSeconds) override;
 
@@ -149,6 +182,7 @@ private:
 	void DashReleased();
 	void ShieldThrowPressed();
 	void ShieldThrowReleased();
+	void VortexPressed();
 	void LockOnPressed();
 
 	/**
@@ -218,6 +252,25 @@ private:
 
 	/** Starts Shake on the player's camera, if the character is player controlled. */
 	void StartCameraShake(const TSubclassOf<UCameraShakeBase>& Shake) const;
+
+	/** Plays VortexMontage from its start, which plants the sword. */
+	void StartVortex();
+
+	/** Jumps VortexMontage to VortexBurstSectionName; the vortex will burst with Charge (0 to 1). */
+	void StartVortexBurst(float Charge);
+
+	/**
+	 * The vortex's charge, 0 to 1, until it bursts: while it gathers, the fraction of VortexFullChargeTime passed since
+	 * the plant, at most 1; then the charge its burst was started with. 0 before the plant and once it has burst.
+	 */
+	float GetVortexCharge() const;
+
+	/** Freezes the world for VortexHitStopDuration, then shakes the camera with VortexBurstCameraShake. */
+	void StartVortexHitStop();
+	void EndVortexHitStop();
+
+	/** Eases the shield core's glow toward the vortex's charge and applies it. */
+	void UpdateShieldCoreGlow(float DeltaSeconds);
 
 	/**
 	 * The held shield's pivot and axes in the shield bone's frame. The thrown shield's mesh is posed like the
@@ -292,6 +345,9 @@ private:
 	/** One-dimensional: each positive unit (a mouse wheel notch forward) moves the camera CameraZoomStep nearer. */
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputAction> CameraZoomAction;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Input")
+	TObjectPtr<UInputAction> VortexAction;
 
 	/** Maximum ground speed while the dash input is not held, or while locked on. */
 	UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", Units = "cm/s"))
@@ -448,6 +504,50 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Combat|Plunge")
 	TSubclassOf<UCameraShakeBase> PlungeLandCameraShake;
 
+	/**
+	 * Vortex montage: a plant section, with a Vortex Plant notify where the sword reaches the ground, leading into a
+	 * hold section linked to itself, then VortexBurstSectionName, with a Vortex Burst notify where the vortex bursts
+	 * and an Action Cancel Window notify state over its recovery. Its Skill Wind windows raise the vortex's wind: the
+	 * gathering winds from the plant to the burst, then the burst wave.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex")
+	TObjectPtr<UAnimMontage> VortexMontage;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex")
+	FName VortexBurstSectionName = TEXT("Burst");
+
+	/** Time from the plant until the vortex is fully charged; it goes on gathering, fully charged, until it bursts. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex", meta = (ClampMin = "0.1", Units = "s"))
+	float VortexFullChargeTime = 3.0f;
+
+	/** Real time the world stays frozen when the vortex bursts; 0 for none. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex", meta = (ClampMin = "0", Units = "s"))
+	float VortexHitStopDuration = 0.1f;
+
+	/** Global time dilation while the world is frozen. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex", meta = (ClampMin = "0.0001", ClampMax = "1"))
+	float VortexHitStopTimeDilation = 0.05f;
+
+	/** Played when the world unfreezes after the burst. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex")
+	TSubclassOf<UCameraShakeBase> VortexBurstCameraShake;
+
+	/** Material slot of the mesh that holds the shield's core. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex")
+	FName ShieldCoreMaterialSlotName = TEXT("M_ShieldCore");
+
+	/** Scalar parameter of the shield core's material that lights it: 0 unlit, rising to 1 with the vortex's charge. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex")
+	FName ShieldCoreGlowParameterName = TEXT("CoreGlow");
+
+	/** Rate at which the shield core's glow eases toward its target. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex", meta = (ClampMin = "0"))
+	float ShieldCoreGlowInterpSpeed = 8.0f;
+
+	/** Glow the shield core flashes to when the vortex bursts, before easing back to 0. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Vortex", meta = (ClampMin = "0"))
+	float ShieldCoreBurstGlow = 4.0f;
+
 	/** Nearest camera boom length the camera zoom input reaches. */
 	UPROPERTY(EditDefaultsOnly, Category = "Camera|Zoom", meta = (ClampMin = "0", Units = "cm"))
 	float CameraZoomMinArmLength = 150.0f;
@@ -587,6 +687,31 @@ private:
 	/** The shield while it is away from the hand; null while it is held. */
 	UPROPERTY(Transient)
 	TObjectPtr<ASwordShieldThrownShield> ThrownShield;
+
+	/** Stage of the vortex action; meaningful while CurrentAction is Vortex. */
+	ESwordShieldVortexStage VortexStage = ESwordShieldVortexStage::Planting;
+
+	/** The vortex holds a charge: from the plant until it bursts or the action ends. */
+	bool bVortexHoldsCharge = false;
+
+	/** World time of the plant, from which the charge rises. */
+	double VortexPlantTime = 0.0;
+
+	/** Charge the burst section was started with; the vortex montage's burst wind scales its strength by it. */
+	float VortexBurstCharge = 0.0f;
+
+	/** Ends the hit stop; it runs on the frozen world's time. */
+	FTimerHandle VortexHitStopTimer;
+
+	/** Global time dilation the hit stop restores. */
+	float HitStopRestoredTimeDilation = 1.0f;
+
+	/** Current glow of the shield core. */
+	float ShieldCoreGlow = 0.0f;
+
+	/** The mesh's shield core material, lit by the glow; null when the mesh has no ShieldCoreMaterialSlotName slot. */
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> ShieldCoreMaterial;
 
 	/** Camera boom length the zoom input asks for; starts at the boom's length at BeginPlay. */
 	float TargetCameraZoomArmLength = 0.0f;

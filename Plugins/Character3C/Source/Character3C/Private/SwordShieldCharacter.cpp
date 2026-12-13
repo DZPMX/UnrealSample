@@ -16,8 +16,10 @@
 #include "GameFramework/RootMotionSource.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputActionValue.h"
+#include "Kismet/GameplayStatics.h"
 #include "KismetAnimationLibrary.h"
 #include "LocalWindSubsystem.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "SwordShieldCatchCameraShake.h"
 #include "SwordShieldLockOnTargetComponent.h"
 #include "SwordShieldPlungeCameraShake.h"
@@ -66,6 +68,7 @@ ASwordShieldCharacter::ASwordShieldCharacter()
 
 	CatchCameraShake = USwordShieldCatchCameraShake::StaticClass();
 	PlungeLandCameraShake = USwordShieldPlungeCameraShake::StaticClass();
+	VortexBurstCameraShake = USwordShieldPlungeCameraShake::StaticClass();
 }
 
 void ASwordShieldCharacter::BeginPlay()
@@ -78,6 +81,12 @@ void ASwordShieldCharacter::BeginPlay()
 	CameraZoomArmLength = TargetCameraZoomArmLength;
 	BaseCameraSocketOffset = CameraBoom->SocketOffset;
 	ApplyMovementSpeed(ESwordShieldAction::None);
+
+	const int32 ShieldCoreSlot = GetMesh()->GetMaterialIndex(ShieldCoreMaterialSlotName);
+	if (ShieldCoreSlot != INDEX_NONE)
+	{
+		ShieldCoreMaterial = GetMesh()->CreateDynamicMaterialInstance(ShieldCoreSlot);
+	}
 }
 
 void ASwordShieldCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -86,6 +95,11 @@ void ASwordShieldCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		ThrownShield->Destroy();
 		ThrownShield = nullptr;
+	}
+	// The world must not stay frozen when the character goes during the hit stop.
+	if (GetWorldTimerManager().IsTimerActive(VortexHitStopTimer))
+	{
+		UGameplayStatics::SetGlobalTimeDilation(this, HitStopRestoredTimeDilation);
 	}
 
 	Super::EndPlay(EndPlayReason);
@@ -97,6 +111,7 @@ void ASwordShieldCharacter::Tick(float DeltaSeconds)
 
 	UpdateTurnLean(DeltaSeconds);
 	UpdatePlungeStrike();
+	UpdateShieldCoreGlow(DeltaSeconds);
 	UpdateLockOn(DeltaSeconds);
 	UpdateCameraBoom(DeltaSeconds);
 	UpdateLocalWindPivot();
@@ -179,6 +194,7 @@ void ASwordShieldCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInp
 	EnhancedInput->BindAction(ShieldThrowAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::ShieldThrowPressed);
 	EnhancedInput->BindAction(ShieldThrowAction, ETriggerEvent::Completed, this, &ASwordShieldCharacter::ShieldThrowReleased);
 	EnhancedInput->BindAction(LockOnAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::LockOnPressed);
+	EnhancedInput->BindAction(VortexAction, ETriggerEvent::Started, this, &ASwordShieldCharacter::VortexPressed);
 }
 
 void ASwordShieldCharacter::NotifyControllerChanged()
@@ -556,13 +572,15 @@ bool ASwordShieldCharacter::CanStartActionFromCurrentState() const
 bool ASwordShieldCharacter::HasCancelWindow(ESwordShieldAction Action)
 {
 	return Action == ESwordShieldAction::LightAttack || Action == ESwordShieldAction::ShieldThrow
-		|| Action == ESwordShieldAction::ShieldRecall || Action == ESwordShieldAction::Plunge;
+		|| Action == ESwordShieldAction::ShieldRecall || Action == ESwordShieldAction::Plunge
+		|| Action == ESwordShieldAction::Vortex;
 }
 
 bool ASwordShieldCharacter::CanBufferLightAttack() const
 {
-	// The shield throw's aiming, the recall's wait and the plunge's fall last as long as the input is held, the shield
-	// takes or the fall takes, so a tap made then would start an attack long after it.
+	// The shield throw's aiming, the recall's wait, the plunge's fall and the vortex's gathering last as long as the
+	// input is held, the shield takes, the fall takes or the vortex gathers, so a tap made then would start an attack
+	// long after it.
 	switch (CurrentAction)
 	{
 	case ESwordShieldAction::LightAttack:
@@ -573,6 +591,8 @@ bool ASwordShieldCharacter::CanBufferLightAttack() const
 		return ThrownShield == nullptr;
 	case ESwordShieldAction::Plunge:
 		return IsOnGround();
+	case ESwordShieldAction::Vortex:
+		return VortexStage == ESwordShieldVortexStage::Bursting;
 	default:
 		return false;
 	}
@@ -931,6 +951,118 @@ void ASwordShieldCharacter::StartCameraShake(const TSubclassOf<UCameraShakeBase>
 	}
 }
 
+void ASwordShieldCharacter::VortexPressed()
+{
+	// Pressed again while the vortex gathers, it bursts.
+	if (CurrentAction == ESwordShieldAction::Vortex && VortexStage == ESwordShieldVortexStage::Gathering)
+	{
+		StartVortexBurst(GetVortexCharge());
+		return;
+	}
+
+	// The shield is raised to brace over the planted sword, so it must be in hand.
+	if (!ThrownShield && CanStartActionFromCurrentState())
+	{
+		StartVortex();
+	}
+}
+
+void ASwordShieldCharacter::StartVortex()
+{
+	if (!VortexMontage || PlayActionMontage(ESwordShieldAction::Vortex, *VortexMontage) <= 0.0f)
+	{
+		return;
+	}
+
+	VortexStage = ESwordShieldVortexStage::Planting;
+}
+
+void ASwordShieldCharacter::OnVortexPlantNotify(const UAnimSequenceBase& Animation)
+{
+	if (CurrentAction != ESwordShieldAction::Vortex || VortexStage != ESwordShieldVortexStage::Planting
+		|| &Animation != ActiveActionMontage.Get())
+	{
+		return;
+	}
+
+	VortexStage = ESwordShieldVortexStage::Gathering;
+	bVortexHoldsCharge = true;
+	VortexPlantTime = GetWorld()->GetTimeSeconds();
+}
+
+void ASwordShieldCharacter::StartVortexBurst(float Charge)
+{
+	VortexStage = ESwordShieldVortexStage::Bursting;
+	VortexBurstCharge = Charge;
+	if (const TObjectPtr<UAnimInstance> AnimInstance = GetMeshAnimInstance())
+	{
+		AnimInstance->Montage_JumpToSection(VortexBurstSectionName, VortexMontage);
+	}
+}
+
+float ASwordShieldCharacter::GetVortexCharge() const
+{
+	if (!bVortexHoldsCharge)
+	{
+		return 0.0f;
+	}
+	if (VortexStage == ESwordShieldVortexStage::Bursting)
+	{
+		return VortexBurstCharge;
+	}
+	return FMath::Clamp(static_cast<float>((GetWorld()->GetTimeSeconds() - VortexPlantTime) / VortexFullChargeTime), 0.0f, 1.0f);
+}
+
+float ASwordShieldCharacter::GetVortexBurstCharge() const
+{
+	return VortexBurstCharge;
+}
+
+void ASwordShieldCharacter::OnVortexBurstNotify(const UAnimSequenceBase& Animation)
+{
+	if (CurrentAction != ESwordShieldAction::Vortex || VortexStage != ESwordShieldVortexStage::Bursting
+		|| &Animation != ActiveActionMontage.Get() || !bVortexHoldsCharge)
+	{
+		return;
+	}
+
+	bVortexHoldsCharge = false;
+	ShieldCoreGlow = ShieldCoreBurstGlow;
+	StartVortexHitStop();
+}
+
+void ASwordShieldCharacter::StartVortexHitStop()
+{
+	if (VortexHitStopDuration <= 0.0f)
+	{
+		StartCameraShake(VortexBurstCameraShake);
+		return;
+	}
+
+	HitStopRestoredTimeDilation = UGameplayStatics::GetGlobalTimeDilation(this);
+	UGameplayStatics::SetGlobalTimeDilation(this, VortexHitStopTimeDilation);
+	// Timers run on the dilated world time, so the real duration is scaled by the dilation.
+	GetWorldTimerManager().SetTimer(VortexHitStopTimer, this, &ASwordShieldCharacter::EndVortexHitStop,
+		VortexHitStopDuration * VortexHitStopTimeDilation, false);
+}
+
+void ASwordShieldCharacter::EndVortexHitStop()
+{
+	UGameplayStatics::SetGlobalTimeDilation(this, HitStopRestoredTimeDilation);
+	StartCameraShake(VortexBurstCameraShake);
+}
+
+void ASwordShieldCharacter::UpdateShieldCoreGlow(float DeltaSeconds)
+{
+	if (!ShieldCoreMaterial)
+	{
+		return;
+	}
+
+	ShieldCoreGlow = FMath::FInterpTo(ShieldCoreGlow, GetVortexCharge(), DeltaSeconds, ShieldCoreGlowInterpSpeed);
+	ShieldCoreMaterial->SetScalarParameterValue(ShieldCoreGlowParameterName, ShieldCoreGlow);
+}
+
 TOptional<FTransform> ASwordShieldCharacter::GetShieldInBoneTransform() const
 {
 	const TObjectPtr<USkeletalMesh> MeshAsset = GetMesh()->GetSkeletalMeshAsset();
@@ -1024,6 +1156,12 @@ void ASwordShieldCharacter::EndCurrentActionEffects()
 		GetWorldTimerManager().ClearTimer(PlungeHangTimer);
 		bLightAttackBuffered = false;
 		bCancelWindowOpen = false;
+		break;
+	case ESwordShieldAction::Vortex:
+		bLightAttackBuffered = false;
+		bCancelWindowOpen = false;
+		// A vortex that has not burst loses its charge with the action; its wind ends with the montage.
+		bVortexHoldsCharge = false;
 		break;
 	default:
 		break;

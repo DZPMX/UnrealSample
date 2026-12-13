@@ -190,11 +190,12 @@ void ASwordShieldThrownShield::Lodge(const FHitResult& Hit)
 	const FQuat HitRotation = GetActorQuat();
 
 	// Depth to dig along the surface normal: from where the shield's farthest point toward the surface is now to
-	// EmbedDepth past the surface.
-	const FVector Extent = ShieldMesh->GetStaticMesh() ? ShieldMesh->GetStaticMesh()->GetBounds().BoxExtent
-		: FVector(SwordShieldThrownShield::CollisionRadius);
+	// EmbedDepth past the surface. The boss on the shield's face puts the mesh's bounds off its pivot.
+	const FBoxSphereBounds MeshBounds = ShieldMesh->GetStaticMesh() ? ShieldMesh->GetStaticMesh()->GetBounds()
+		: FBoxSphereBounds(FVector::ZeroVector, FVector(SwordShieldThrownShield::CollisionRadius), SwordShieldThrownShield::CollisionRadius);
+	const FVector Extent = MeshBounds.BoxExtent;
 	FOrientedBox Shield;
-	Shield.Center = FVector::ZeroVector;
+	Shield.Center = HitRotation.RotateVector(MeshBounds.Origin);
 	Shield.AxisX = HitRotation.GetAxisX();
 	Shield.AxisY = HitRotation.GetAxisY();
 	Shield.AxisZ = HitRotation.GetAxisZ();

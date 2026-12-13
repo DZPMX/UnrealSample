@@ -12,6 +12,8 @@ public class Character3C : ModuleRules
 				"Core",
 				"CoreUObject",
 				"Engine",
+				// AnimNotifyState_SkillWind.h exposes the LocalWind motor settings.
+				"LocalWind",
 			}
 		);
 
@@ -21,7 +23,8 @@ public class Character3C : ModuleRules
 				"AnimGraphRuntime",
 				"EngineCameras",
 				"EnhancedInput",
-				"LocalWind",
+				// AnimNotifyState_LeafForceField sets the leaf Niagara system's force field parameters.
+				"Niagara",
 			}
 		);
 	}
