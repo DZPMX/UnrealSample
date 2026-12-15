@@ -209,7 +209,7 @@ def check_wind_material_instances(lib, tree, baked_texture_paths, baked_range):
     Instances that have the wind parameters, and into nothing else."""
     materials = unreal.MaterialEditingLibrary
     tools = unreal.AssetToolsHelpers.get_asset_tools()
-    wind_parent_path = "/FoliageBaker/Materials/M_Tree_Trunk_StandardAnimated"
+    wind_parent_path = "/FoliageBaker/Materials/M_Trunk_StandardAnimation"
     wind_parent = unreal.load_asset(wind_parent_path)
     plain_parent = unreal.load_asset("/Engine/BasicShapes/BasicShapeMaterial")
     factory = unreal.MaterialInstanceConstantFactoryNew()
@@ -260,7 +260,7 @@ def check_wind_material_instances(lib, tree, baked_texture_paths, baked_range):
           updated.group(0) if updated else entry["report"][-500:])
     unchanged_names = unchanged.group(1).split(", ") if unchanged else []
     check("the report lists the materials it left unchanged",
-          "MI_VerifyPlain" in unchanged_names and "M_Tree_Trunk_StandardAnimated" in unchanged_names
+          "MI_VerifyPlain" in unchanged_names and "M_Trunk_StandardAnimation" in unchanged_names
           and "MI_VerifyWind" not in unchanged_names, unchanged_names)
 
 
