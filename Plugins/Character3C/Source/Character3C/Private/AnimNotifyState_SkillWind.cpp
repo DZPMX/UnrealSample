@@ -1,5 +1,6 @@
 #include "AnimNotifyState_SkillWind.h"
 
+#include "Animation/AnimSequenceBase.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/Actor.h"
 #include "SkillWindMotorComponent.h"
@@ -15,9 +16,8 @@ void UAnimNotifyState_SkillWind::NotifyBegin(USkeletalMeshComponent* MeshComp, U
 		// Transient: the motor lasts for the window only and is never saved with the actor.
 		const TObjectPtr<USkillWindMotorComponent> Motor = NewObject<USkillWindMotorComponent>(Owner, NAME_None, RF_Transient);
 		Motor->MotorType = MotorType;
-		Motor->CylinderLengthCm = CylinderLengthCm;
 		Motor->CylinderMode = CylinderMode;
-		// Strength and radii as the window begins; with a ramp they start from 0 and NotifyTick raises them.
+		// The other settings as the window begins; with a ramp they start from 0 and NotifyTick raises them.
 		ApplyWindowTime(*Motor, *Owner, TotalDuration);
 		Motor->ComponentTags.Add(GetMotorTag());
 		Motor->SetupAttachment(MeshComp, SocketName);
@@ -32,7 +32,9 @@ void UAnimNotifyState_SkillWind::NotifyTick(USkeletalMeshComponent* MeshComp, UA
 	Super::NotifyTick(MeshComp, Animation, FrameDeltaTime, EventReference);
 
 	// Without ramps or growth the motor keeps the settings NotifyBegin gave it.
-	const bool bChangesOverWindow = StrengthRampInSeconds > 0.0f || RadiusRampInSeconds > 0.0f || StartRadiusGrowthCm > 0.0f;
+	const bool bChangesOverWindow = StrengthRampInSeconds > 0.0f || RadiusRampInSeconds > 0.0f || StartRadiusGrowthCm > 0.0f
+		|| LengthRampInSeconds > 0.0f || CaptureRampInSeconds > 0.0f || PullRampInSeconds > 0.0f || SwirlRampInSeconds > 0.0f
+		|| EquatorPullRampInSeconds > 0.0f || EquatorOffsetRampInSeconds > 0.0f || AxialSpeedRampInSeconds > 0.0f;
 	const TObjectPtr<USkillWindMotorComponent> Motor = MeshComp && bChangesOverWindow ? FindMotor(*MeshComp) : nullptr;
 	const TObjectPtr<AActor> Owner = MeshComp ? MeshComp->GetOwner() : nullptr;
 	if (!Motor || !Owner)
@@ -78,6 +80,12 @@ void UAnimNotifyState_SkillWind::DrawInEditor(FPrimitiveDrawInterface* PDI, USke
 		Range.StartRadiusCm = StartRadiusCm;
 		Range.EndRadiusDeltaCm = EndRadiusDeltaCm;
 		Range.CylinderMode = CylinderMode;
+		Range.ShellCaptureDistanceCm = ShellCaptureDistanceCm;
+		Range.ShellConvergenceSeconds = ShellConvergenceSeconds;
+		Range.ShellSwirlSpeed = ShellSwirlSpeed;
+		Range.ShellEquatorPull = ShellEquatorPull;
+		Range.ShellEquatorOffsetCm = ShellEquatorOffsetCm;
+		Range.ShellAxialSpeed = ShellAxialSpeed;
 		ULocalWindMotorComponent::DrawDebugRange(*PDI, Range);
 	}
 }
@@ -107,14 +115,26 @@ void UAnimNotifyState_SkillWind::ApplyWindowTime(USkillWindMotorComponent& Motor
 {
 	// Ramps rise linearly from 0 to the full value over their times; Start Radius Growth spreads over the whole window.
 	const float Seconds = Motor.WindowSeconds;
-	const float StrengthShare = StrengthRampInSeconds > 0.0f ? FMath::Min(Seconds / StrengthRampInSeconds, 1.0f) : 1.0f;
-	const float RadiusShare = RadiusRampInSeconds > 0.0f ? FMath::Min(Seconds / RadiusRampInSeconds, 1.0f) : 1.0f;
+	const auto RampShare = [Seconds](float RampInSeconds)
+	{
+		return RampInSeconds > 0.0f ? FMath::Min(Seconds / RampInSeconds, 1.0f) : 1.0f;
+	};
+	const float RadiusShare = RampShare(RadiusRampInSeconds);
 	const float GrowthShare = WindowDurationSeconds > 0.0f ? FMath::Min(Seconds / WindowDurationSeconds, 1.0f) : 0.0f;
 
-	Motor.Strength = Strength * GetChargeStrengthScale(Owner) * StrengthShare;
+	Motor.Strength = Strength * GetChargeStrengthScale(Owner) * RampShare(StrengthRampInSeconds);
 	Motor.RadiusCm = RadiusCm * RadiusShare;
 	Motor.StartRadiusCm = (StartRadiusCm + StartRadiusGrowthCm * GrowthShare) * RadiusShare;
 	Motor.EndRadiusDeltaCm = EndRadiusDeltaCm * RadiusShare;
+	Motor.CylinderLengthCm = CylinderLengthCm * RampShare(LengthRampInSeconds);
+	Motor.ShellCaptureDistanceCm = ShellCaptureDistanceCm * RampShare(CaptureRampInSeconds);
+	// The pull onto the surface is Strength / Convergence Time, so scaling the pull lengthens the time; at the very start
+	// the time is so long that the pull is negligible.
+	Motor.ShellConvergenceSeconds = ShellConvergenceSeconds / FMath::Max(RampShare(PullRampInSeconds), UE_KINDA_SMALL_NUMBER);
+	Motor.ShellSwirlSpeed = ShellSwirlSpeed * RampShare(SwirlRampInSeconds);
+	Motor.ShellEquatorPull = ShellEquatorPull * RampShare(EquatorPullRampInSeconds);
+	Motor.ShellEquatorOffsetCm = ShellEquatorOffsetCm * RampShare(EquatorOffsetRampInSeconds);
+	Motor.ShellAxialSpeed = ShellAxialSpeed * RampShare(AxialSpeedRampInSeconds);
 }
 
 float UAnimNotifyState_SkillWind::GetChargeStrengthScale(const AActor& Owner) const
