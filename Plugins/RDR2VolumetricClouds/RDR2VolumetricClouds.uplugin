@@ -1,0 +1,18 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "RDR2 Volumetric Clouds",
+	"Description": "Volumetric clouds of Red Dead Redemption 2 rebuilt with UE materials: 22 weathers, the controller that drives them, and a demo level.",
+	"Category": "Rendering",
+	"CanContainContent": true,
+	"EnabledByDefault": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "RDR2Weather",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	]
+}
